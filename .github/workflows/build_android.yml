@@ -1,0 +1,35 @@
+name: Build Android APK
+
+# Builds only the Android debug APK (the stock build_all.yml builds every platform and takes much longer).
+# Runs on every push to any branch of the fork and can also be started manually: Actions -> Build Android APK -> Run workflow.
+on:
+    push:
+    workflow_dispatch:
+
+jobs:
+    build_android:
+        runs-on: ubuntu-latest
+
+        steps:
+        - uses: actions/checkout@v4
+
+        - name: Fetch container
+          working-directory: ${{runner.workspace}}
+          run: git clone https://github.com/AlexandreRouma/android-sdr-kit
+
+        - name: Build container
+          working-directory: ${{runner.workspace}}/android-sdr-kit
+          run: docker build --progress=plain -t android-sdr-kit .
+
+        - name: Build
+          run: docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug"
+
+        - name: Recover APK
+          working-directory: ${{runner.workspace}}
+          run: docker cp build:/root/SDRPlusPlus/android/app/build/outputs/apk/debug/app-debug.apk ./ && mv app-debug.apk sdrpp.apk
+
+        - name: Save APK
+          uses: actions/upload-artifact@v4
+          with:
+              name: sdrpp_android
+              path: ${{runner.workspace}}/sdrpp.apk
