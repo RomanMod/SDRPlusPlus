@@ -6,6 +6,7 @@
 #include <gui/style.h>
 #include <config.h>
 #include <gui/smgui.h>
+#include <chrono>
 #include <rtl-sdr.h>
 
 #ifdef __ANDROID__
@@ -93,11 +94,50 @@ public:
         selectByName(selectedDevName);
 
         sigpath::sourceManager.registerSource("RTL-SDR", &handler);
+
+        // [FEATURE] Lets other modules (Top Signals) read/switch Direct Sampling
+        core::modComManager.registerInterface("rtl_sdr_source", "rtl_sdr_ctl", interfaceHandler, this);
     }
 
     ~RTLSDRSourceModule() {
+        core::modComManager.unregisterInterface("rtl_sdr_ctl");
         stop(this);
         sigpath::sourceManager.unregisterSource("RTL-SDR");
+    }
+
+    // [FEATURE] Interface codes: 0 = get direct sampling mode (out: int*), 1 = set direct sampling mode (in: int*),
+    // 2 = is this the selected source (out: bool*), 3 = is running (out: bool*)
+    static void interfaceHandler(int code, void* in, void* out, void* ctx) {
+        RTLSDRSourceModule* _this = (RTLSDRSourceModule*)ctx;
+        if (code == 0 && out != NULL) { *(int*)out = _this->directSamplingMode; }
+        else if (code == 1 && in != NULL) { _this->applyDirectSampling(*(int*)in); }
+        else if (code == 2 && out != NULL) { *(bool*)out = _this->menuIsSelected; }
+        else if (code == 3 && out != NULL) { *(bool*)out = _this->running; }
+    }
+
+    void applyDirectSampling(int mode) {
+        mode = std::clamp<int>(mode, 0, 2);
+        directSamplingMode = mode;
+        if (running) {
+            rtlsdr_set_direct_sampling(openDev, directSamplingMode);
+
+            // Update gains (fix for librtlsdr bug)
+            if (directSamplingMode == 0) {
+                rtlsdr_set_agc_mode(openDev, rtlAgc);
+                if (tunerAgc) {
+                    rtlsdr_set_tuner_gain_mode(openDev, 0);
+                }
+                else {
+                    rtlsdr_set_tuner_gain_mode(openDev, 1);
+                    rtlsdr_set_tuner_gain(openDev, gainList[gainId]);
+                }
+            }
+        }
+        if (selectedDevName != "") {
+            config.acquire();
+            config.conf["devices"][selectedDevName]["directSampling"] = directSamplingMode;
+            config.release(true);
+        }
     }
 
     void postInit() {}
@@ -279,11 +319,13 @@ private:
     static void menuSelected(void* ctx) {
         RTLSDRSourceModule* _this = (RTLSDRSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);
+        _this->menuIsSelected = true;
         flog::info("RTLSDRSourceModule '{0}': Menu Select!", _this->name);
     }
 
     static void menuDeselected(void* ctx) {
         RTLSDRSourceModule* _this = (RTLSDRSourceModule*)ctx;
+        _this->menuIsSelected = false;
         flog::info("RTLSDRSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
@@ -365,6 +407,22 @@ private:
     static void menuHandler(void* ctx) {
         RTLSDRSourceModule* _this = (RTLSDRSourceModule*)ctx;
 
+#ifdef __ANDROID__
+        // [FIX] On Android the USB permission dialog is answered after the module has already scanned for devices once,
+        // so the dongle was only found after restarting the app. Retry the scan every 1.5 s while no device is known.
+        if (_this->devCount == 0 && !_this->running) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - _this->lastAutoRefresh > std::chrono::milliseconds(1500)) {
+                _this->lastAutoRefresh = now;
+                _this->refresh();
+                if (_this->devCount > 0) {
+                    _this->selectByName(_this->selectedDevName);
+                    core::setInputSampleRate(_this->sampleRate);
+                }
+            }
+        }
+#endif
+
         if (_this->running) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         SmGui::ForceSync();
@@ -403,26 +461,7 @@ private:
         SmGui::LeftLabel("Direct Sampling");
         SmGui::FillWidth();
         if (SmGui::Combo(CONCAT("##_rtlsdr_ds_", _this->name), &_this->directSamplingMode, directSamplingModesTxt)) {
-            if (_this->running) {
-                rtlsdr_set_direct_sampling(_this->openDev, _this->directSamplingMode);
-
-                // Update gains (fix for librtlsdr bug)
-                if (_this->directSamplingMode == false) {
-                    rtlsdr_set_agc_mode(_this->openDev, _this->rtlAgc);
-                    if (_this->tunerAgc) {
-                        rtlsdr_set_tuner_gain_mode(_this->openDev, 0);
-                    }
-                    else {
-                        rtlsdr_set_tuner_gain_mode(_this->openDev, 1);
-                        rtlsdr_set_tuner_gain(_this->openDev, _this->gainList[_this->gainId]);
-                    }
-                }
-            }
-            if (_this->selectedDevName != "") {
-                config.acquire();
-                config.conf["devices"][_this->selectedDevName]["directSampling"] = _this->directSamplingMode;
-                config.release(true);
-            }
+            _this->applyDirectSampling(_this->directSamplingMode);
         }
 
         SmGui::LeftLabel("PPM Correction");
@@ -577,6 +616,9 @@ private:
     bool offsetTuning = false;
 
     int directSamplingMode = 0;
+
+    bool menuIsSelected = false;                                // [FEATURE]
+    std::chrono::steady_clock::time_point lastAutoRefresh;      // [FIX]
 
     // Handler stuff
     int asyncCount = 0;
