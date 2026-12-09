@@ -13,6 +13,15 @@ jobs:
         steps:
         - uses: actions/checkout@v4
 
+        # The version shown in Android "App info" (versionName) and in SDR++ -> About now changes with every build
+        - name: Stamp version
+          run: |
+            BASE=$(sed -n 's/^#define VERSION_STR "\([0-9.]*\).*/\1/p' core/src/version.h)
+            NEW="$BASE-fork.${{ github.run_number }}"
+            sed -i "s/^#define VERSION_STR \".*\"/#define VERSION_STR \"$NEW\"/" core/src/version.h
+            sed -i "s/versionName \".*\"/versionName \"$NEW\"/; s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
+            echo "Building version $NEW"
+
         - name: Fetch container
           working-directory: ${{runner.workspace}}
           run: git clone https://github.com/AlexandreRouma/android-sdr-kit
