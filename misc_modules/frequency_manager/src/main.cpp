@@ -13,6 +13,9 @@
 #include <utils/freq_formatting.h>
 #include <gui/dialogs/dialog_box.h>
 #include <fstream>
+#include <filesystem>
+#include <algorithm>
+#include <ctime>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "frequency_manager",
@@ -67,6 +70,7 @@ public:
         config.acquire();
         std::string selList = config.conf["selectedList"];
         bookmarkDisplayMode = config.conf["bookmarkDisplayMode"];
+        if (config.conf.contains("bookmarkLineStyle")) { bookmarkLineStyle = config.conf["bookmarkLineStyle"]; } // [FEATURE]
         config.release();
 
         refreshLists();
@@ -524,6 +528,7 @@ private:
         }
         if (selectedNames.size() != 1 && _this->selectedListName != "") { style::endDisabled(); }
 
+#ifndef __ANDROID__
         //Draw import and export buttons
         ImGui::BeginTable(("freq_manager_bottom_btn_table" + _this->name).c_str(), 2);
         ImGui::TableNextRow();
@@ -548,9 +553,23 @@ private:
         }
         if (selectedNames.size() == 0 && _this->selectedListName != "") { style::endDisabled(); }
         ImGui::EndTable();
+#else
+        // [FEATURE] Android has no native file dialogs (the old Import/Export buttons did nothing there):
+        // files live in <app folder>/frequency_manager, plus copy/paste of the JSON text.
+        _this->drawFileIO(selectedNames, menuWidth);
+#endif
 
         if (ImGui::Button(("Select displayed lists##_freq_mgr_exp_" + _this->name).c_str(), ImVec2(menuWidth, 0))) {
             _this->selectListsOpen = true;
+        }
+
+        // [FEATURE] Bookmark line style: the old solid line hid the top of the peak (its dB level)
+        ImGui::LeftLabel("Bookmark line");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::Combo(("##_freq_mgr_ls_" + _this->name).c_str(), &_this->bookmarkLineStyle, "Dashed, faint (peaks visible)\0" "Solid, faint\0" "Label only\0" "Solid (old look)\0")) {
+            config.acquire();
+            config.conf["bookmarkLineStyle"] = _this->bookmarkLineStyle;
+            config.release(true);
         }
 
         ImGui::LeftLabel("Bookmark display mode");
@@ -602,6 +621,33 @@ private:
         }
     }
 
+    // [FEATURE] Draws the vertical bookmark marker so that it does not hide the peak underneath
+    static void drawBookmarkLine(const ImGui::WaterFall::FFTRedrawArgs& args, double x, int style, bool labelOnTop) {
+        const float ui = style::uiScale;
+        const float labelH = ImGui::GetTextLineHeight();
+        const float fx = (float)x;
+        ImDrawList* dl = args.window->DrawList;
+        if (style == 3) {
+            dl->AddLine(ImVec2(fx, args.min.y), ImVec2(fx, args.max.y), IM_COL32(255, 255, 0, 255));
+        }
+        else if (style == 2) {
+            // Only a short tick next to the label
+            const float tick = 8.0f * ui;
+            if (labelOnTop) { dl->AddLine(ImVec2(fx, args.min.y + labelH), ImVec2(fx, args.min.y + labelH + tick), IM_COL32(255, 255, 0, 255)); }
+            else { dl->AddLine(ImVec2(fx, args.max.y - labelH - tick), ImVec2(fx, args.max.y - labelH), IM_COL32(255, 255, 0, 255)); }
+        }
+        else if (style == 1) {
+            dl->AddLine(ImVec2(fx, args.min.y), ImVec2(fx, args.max.y), IM_COL32(255, 255, 0, 90));
+        }
+        else {
+            const float dash = 4.0f * ui;
+            const float gap = 7.0f * ui;
+            for (float y = args.min.y; y < args.max.y; y += (dash + gap)) {
+                dl->AddLine(ImVec2(fx, y), ImVec2(fx, std::min<float>(y + dash, args.max.y)), IM_COL32(255, 255, 0, 130));
+            }
+        }
+    }
+
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         FrequencyManagerModule* _this = (FrequencyManagerModule*)ctx;
         if (_this->bookmarkDisplayMode == BOOKMARK_DISP_MODE_OFF) { return; }
@@ -611,7 +657,7 @@ private:
                 double centerXpos = args.min.x + std::round((bm.bookmark.frequency - args.lowFreq) * args.freqToPixelRatio);
 
                 if (bm.bookmark.frequency >= args.lowFreq && bm.bookmark.frequency <= args.highFreq) {
-                    args.window->DrawList->AddLine(ImVec2(centerXpos, args.min.y), ImVec2(centerXpos, args.max.y), IM_COL32(255, 255, 0, 255));
+                    drawBookmarkLine(args, centerXpos, _this->bookmarkLineStyle, true);
                 }
 
                 ImVec2 nameSize = ImGui::CalcTextSize(bm.bookmarkName.c_str());
@@ -633,7 +679,7 @@ private:
                 double centerXpos = args.min.x + std::round((bm.bookmark.frequency - args.lowFreq) * args.freqToPixelRatio);
 
                 if (bm.bookmark.frequency >= args.lowFreq && bm.bookmark.frequency <= args.highFreq) {
-                    args.window->DrawList->AddLine(ImVec2(centerXpos, args.min.y), ImVec2(centerXpos, args.max.y), IM_COL32(255, 255, 0, 255));
+                    drawBookmarkLine(args, centerXpos, _this->bookmarkLineStyle, false);
                 }
 
                 ImVec2 nameSize = ImGui::CalcTextSize(bm.bookmarkName.c_str());
@@ -746,6 +792,129 @@ private:
         ImGui::EndTooltip();
     }
 
+    // ---- [FEATURE] Import / export without native dialogs
+    std::string ioMsg;
+    std::vector<std::string> importFiles;
+
+    static std::string ioDir() { return (std::string)core::args["root"] + "/frequency_manager"; }
+
+    json buildExport(const std::vector<std::string>& names) {
+        json out = json::object();
+        out["bookmarks"] = json::object();
+        config.acquire();
+        if (config.conf["lists"].contains(selectedListName) && config.conf["lists"][selectedListName].contains("bookmarks")) {
+            json& lst = config.conf["lists"][selectedListName]["bookmarks"];
+            if (names.empty()) {
+                for (auto const& [n, b] : lst.items()) { out["bookmarks"][n] = b; }
+            }
+            else {
+                for (auto const& n : names) {
+                    if (lst.contains(n)) { out["bookmarks"][n] = lst[n]; }
+                }
+            }
+        }
+        config.release();
+        return out;
+    }
+
+    std::string importFromJson(const json& j) {
+        if (selectedListName == "") { return "Select a list first"; }
+        if (!j.is_object() || !j.contains("bookmarks") || !j["bookmarks"].is_object()) { return "No bookmarks found in the data"; }
+        int added = 0, skipped = 0;
+        for (auto const& [_name, bm] : j["bookmarks"].items()) {
+            if (bookmarks.find(_name) != bookmarks.end() || !bm.is_object() || !bm.contains("frequency") || !bm.contains("bandwidth") || !bm.contains("mode")) {
+                skipped++;
+                continue;
+            }
+            FrequencyBookmark fbm;
+            fbm.frequency = bm["frequency"];
+            fbm.bandwidth = bm["bandwidth"];
+            fbm.mode = bm["mode"];
+            fbm.selected = false;
+            bookmarks[_name] = fbm;
+            added++;
+        }
+        saveByName(selectedListName);
+        return "Imported " + std::to_string(added) + " bookmark(s), skipped " + std::to_string(skipped) + " (name already exists or invalid)";
+    }
+
+    void drawFileIO(const std::vector<std::string>& selectedNames, float menuWidth) {
+        const float half = (menuWidth - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+
+        if (ImGui::Button(("Export to file##_freq_mgr_exf_" + name).c_str(), ImVec2(half, 0))) {
+            try {
+                json j = buildExport(selectedNames);
+                std::string safe = selectedListName;
+                for (char& c : safe) { if (!isalnum((unsigned char)c)) { c = '_'; } }
+                char ts[32] = "";
+                std::time_t t = std::time(NULL);
+                std::tm* tmv = std::localtime(&t);
+                if (tmv != NULL) { strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", tmv); }
+                std::filesystem::create_directories(ioDir());
+                const std::string path = ioDir() + "/" + safe + "_" + ts + ".json";
+                std::ofstream fs(path);
+                fs << j.dump(4);
+                fs.close();
+                ioMsg = "Saved " + std::to_string(j["bookmarks"].size()) + " bookmark(s): " + path;
+            }
+            catch (const std::exception& e) {
+                ioMsg = std::string("Export failed: ") + e.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(("Import from file##_freq_mgr_imf_" + name).c_str(), ImVec2(half, 0))) {
+            importFiles.clear();
+            try {
+                if (std::filesystem::exists(ioDir())) {
+                    for (auto const& e : std::filesystem::directory_iterator(ioDir())) {
+                        if (e.is_regular_file() && e.path().extension() == ".json") { importFiles.push_back(e.path().filename().string()); }
+                    }
+                }
+            }
+            catch (...) {}
+            std::sort(importFiles.begin(), importFiles.end(), std::greater<std::string>());
+            ImGui::OpenPopup(("Import bookmarks##_freq_mgr_imp_pop_" + name).c_str());
+        }
+
+        if (ImGui::Button(("Copy as text##_freq_mgr_cpy_" + name).c_str(), ImVec2(half, 0))) {
+            json j = buildExport(selectedNames);
+            ImGui::SetClipboardText(j.dump(1).c_str());
+            ioMsg = "Copied " + std::to_string(j["bookmarks"].size()) + " bookmark(s) to the clipboard";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(("Paste text##_freq_mgr_pst_" + name).c_str(), ImVec2(half, 0))) {
+            const char* txt = ImGui::GetClipboardText();
+            try {
+                json j = json::parse(txt != NULL ? txt : "");
+                ioMsg = importFromJson(j);
+            }
+            catch (...) {
+                ioMsg = "The clipboard does not contain bookmark data";
+            }
+        }
+
+        if (ImGui::BeginPopup(("Import bookmarks##_freq_mgr_imp_pop_" + name).c_str())) {
+            if (importFiles.empty()) {
+                ImGui::TextWrapped("No .json files in:\n%s", ioDir().c_str());
+            }
+            for (auto const& f : importFiles) {
+                if (ImGui::Selectable(f.c_str())) {
+                    try {
+                        std::ifstream fs(ioDir() + "/" + f);
+                        json j;
+                        fs >> j;
+                        ioMsg = importFromJson(j);
+                    }
+                    catch (...) {
+                        ioMsg = "Could not read " + f;
+                    }
+                }
+            }
+            ImGui::EndPopup();
+        }
+        if (!ioMsg.empty()) { ImGui::TextWrapped("%s", ioMsg.c_str()); }
+    }
+
     json exportedBookmarks;
     bool importOpen = false;
     bool exportOpen = false;
@@ -822,6 +991,7 @@ private:
     std::vector<WaterfallBookmark> waterfallBookmarks;
 
     int bookmarkDisplayMode = 0;
+    int bookmarkLineStyle = 0; // [FEATURE] 0 dashed faint, 1 solid faint, 2 label only, 3 solid (old look)
 };
 
 MOD_EXPORT void _INIT_() {
