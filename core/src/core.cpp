@@ -291,6 +291,12 @@ int sdrpp_main(int argc, char* argv[]) {
     core::configManager.enableAutoSave();
     core::configManager.acquire();
 
+    // [FEATURE] Debug log file (switch in Display menu). Started as early as possible so a hang during start-up is recorded.
+    if (core::configManager.conf.contains("debugLog") && core::configManager.conf["debugLog"].is_boolean() && (bool)core::configManager.conf["debugLog"]) {
+        flog::setLogFile(root + "/sdrpp_debug.log");
+        flog::info("Debug log enabled");
+    }
+
     // Android can't load just any .so file. This means we have to hardcode the name of the modules
 #ifdef __ANDROID__
     int modCount = 0;
