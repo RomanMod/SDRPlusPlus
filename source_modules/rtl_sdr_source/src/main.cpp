@@ -253,7 +253,9 @@ public:
 #ifndef __ANDROID__
         int oret = rtlsdr_open(&openDev, id);
 #else
+        flog::info("RTL-SDR: opening device to read its gain list (fd {0})", devFd);
         int oret = rtlsdr_open_sys_dev(&openDev, devFd);
+        flog::info("RTL-SDR: open returned {0}", oret);
 #endif
         
         if (oret < 0) {
@@ -451,9 +453,10 @@ private:
 #ifdef __ANDROID__
         // [FIX] On Android the USB permission dialog is answered after the module has already scanned for devices once,
         // so the dongle was only found after restarting the app. Retry the scan every 1.5 s while no device is known.
+        // Only during the first two minutes after start (every scan is a JNI call), afterwards use the Refresh button.
         if (_this->devCount == 0 && !_this->running) {
             const auto now = std::chrono::steady_clock::now();
-            if (now - _this->lastAutoRefresh > std::chrono::milliseconds(1500)) {
+            if (now - _this->startedAt < std::chrono::seconds(120) && now - _this->lastAutoRefresh > std::chrono::milliseconds(1500)) {
                 _this->lastAutoRefresh = now;
                 _this->refresh();
                 if (_this->devCount > 0) {
@@ -670,6 +673,7 @@ private:
     int dongleType = 0;                                         // [FEATURE] 0 unknown, 1 generic, 2 Blog V4
     std::string dongleInfo;                                     // [FEATURE]
     std::chrono::steady_clock::time_point lastAutoRefresh;      // [FIX]
+    std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(); // [FIX]
 
     // Handler stuff
     int asyncCount = 0;
