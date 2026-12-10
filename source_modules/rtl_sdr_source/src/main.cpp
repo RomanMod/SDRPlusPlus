@@ -8,6 +8,8 @@
 #include <gui/smgui.h>
 #include <chrono>
 #include <cstring>
+#include <cmath>
+#include <cstdio>
 #include <rtl-sdr.h>
 
 #ifdef __ANDROID__
