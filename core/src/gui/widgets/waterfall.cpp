@@ -196,23 +196,30 @@ namespace ImGui {
         const float* noiseBuf = NULL;
         const bool dataOK = (latestFFT != NULL && fftLines != 0);
         const bool bufOK = ((int)normProfile.size() == dataWidth) && ((int)normFFT.size() == dataWidth) && ((int)normHold.size() == dataWidth);
+        const float normRef = normalizeRefFollowsScale ? (fftMin + (0.2f * vertRange)) : normalizeRefDb;
+        const std::array<double, 12> cacheKey = { (double)rawFFTSerial, viewOffset, viewBandwidth, (double)dataWidth,
+                                                  normalizeSpectrum ? 1.0 : 0.0, fftHold ? 1.0 : 0.0, (double)normRef,
+                                                  (double)peakThresholdDb, showPeakLabels ? 1.0 : 0.0, (double)fftMin, (double)fftMax, 0.0 };
+        const bool dataChanged = fftCacheInvalid || (cacheKey != fftCacheKey);
+        fftCacheKey = cacheKey;
+        fftCacheInvalid = false;
         if (dataOK && bufOK && (normalizeSpectrum || showPeakLabels)) {
-            if (computeNoiseProfile(latestFFT, normProfile.data(), dataWidth)) {
-                noiseBuf = normProfile.data();
-            }
+            if (dataChanged) { fftCacheNoiseOK = computeNoiseProfile(latestFFT, normProfile.data(), dataWidth); }
+            if (fftCacheNoiseOK) { noiseBuf = normProfile.data(); }
         }
         if (normalizeSpectrum && noiseBuf != NULL) {
-            const float ref = normalizeRefFollowsScale ? (fftMin + (0.2f * vertRange)) : normalizeRefDb;
-            for (int i = 0; i < dataWidth; i++) {
-                normFFT[i] = (latestFFT[i] > -300.0f) ? (latestFFT[i] - noiseBuf[i] + ref) : latestFFT[i];
+            if (dataChanged) {
+                for (int i = 0; i < dataWidth; i++) {
+                    normFFT[i] = (latestFFT[i] > -300.0f) ? (latestFFT[i] - noiseBuf[i] + normRef) : latestFFT[i];
+                }
+                if (fftHold && latestFFTHold != NULL) {
+                    for (int i = 0; i < dataWidth; i++) {
+                        normHold[i] = (latestFFTHold[i] > -300.0f) ? (latestFFTHold[i] - noiseBuf[i] + normRef) : latestFFTHold[i];
+                    }
+                }
             }
             traceBuf = normFFT.data();
-            if (fftHold && latestFFTHold != NULL) {
-                for (int i = 0; i < dataWidth; i++) {
-                    normHold[i] = (latestFFTHold[i] > -300.0f) ? (latestFFTHold[i] - noiseBuf[i] + ref) : latestFFTHold[i];
-                }
-                holdBuf = normHold.data();
-            }
+            if (fftHold && latestFFTHold != NULL) { holdBuf = normHold.data(); }
         }
 
         // Horizontal scale
@@ -281,7 +288,7 @@ namespace ImGui {
 
         // [FEATURE] Peak labels
         if (showPeakLabels && noiseBuf != NULL && dataOK) {
-            drawPeakLabels(latestFFT, noiseBuf, traceBuf, scaleFactor);
+            drawPeakLabels(latestFFT, noiseBuf, traceBuf, scaleFactor, dataChanged);
         }
 
         FFTRedrawArgs args;
@@ -314,6 +321,7 @@ namespace ImGui {
     // [FIX] The trace used to be refreshed only when a new FFT arrived, so while panning/zooming (or with the stream
     // stopped) the grid moved but the trace stayed on the old position. Now it is recomputed on every view change.
     void WaterFall::refreshLatestFFT() {
+        fftCacheInvalid = true;
         std::lock_guard<std::recursive_mutex> lck(buf_mtx);
         std::lock_guard<std::recursive_mutex> lck2(latestFFTMtx);
         if (rawFFTs == NULL || latestFFT == NULL || rawFFTSize <= 0 || fftLines <= 0) { return; }
@@ -372,37 +380,41 @@ namespace ImGui {
     // [FEATURE] Finds peaks in `data` (true dB values), refines their frequency with a parabola through the 3 raw FFT bins
     // around the maximum and draws "freq / level" labels. `shown` is the buffer that is actually drawn (it differs from
     // `data` when normalization is on) and is only used for the vertical position.
-    void WaterFall::drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor) {
+    void WaterFall::drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor, bool rebuild) {
         const int n = dataWidth;
         if (n < 16 || data == NULL || noise == NULL || shown == NULL || viewBandwidth <= 0.0) { return; }
 
-        // 1. Candidates: local maxima (flat tops handled) that stand out of the noise floor
-        peakCands.clear();
-        int i = 1;
-        while (i < n - 1) {
-            if (data[i] > data[i - 1]) {
-                int j = i;
-                while (j + 1 < n && data[j + 1] == data[i]) { j++; }
-                if (j + 1 < n && data[j + 1] < data[i]) {
-                    const int c = (i + j) / 2;
-                    if ((data[i] - noise[c]) >= peakThresholdDb && shown[c] >= fftMin) {
-                        if ((int)peakCands.size() >= kMaxPeakCands) { break; }
-                        PeakCand pc;
-                        pc.px = c;
-                        pc.level = data[i];
-                        peakCands.push_back(pc);
+        if (rebuild) {
+            // 1. Candidates: local maxima (flat tops handled) that stand out of the noise floor
+            peakCands.clear();
+            int i = 1;
+            while (i < n - 1) {
+                if (data[i] > data[i - 1]) {
+                    int j = i;
+                    while (j + 1 < n && data[j + 1] == data[i]) { j++; }
+                    if (j + 1 < n && data[j + 1] < data[i]) {
+                        const int c = (i + j) / 2;
+                        if ((data[i] - noise[c]) >= peakThresholdDb && shown[c] >= fftMin) {
+                            if ((int)peakCands.size() >= kMaxPeakCands) { break; }
+                            PeakCand pc;
+                            pc.px = c;
+                            pc.level = data[i];
+                            peakCands.push_back(pc);
+                        }
                     }
+                    i = j + 1;
                 }
-                i = j + 1;
+                else {
+                    i++;
+                }
             }
-            else {
-                i++;
-            }
+            if (peakCands.empty()) { return; }
+
+            // 2. Strongest first, so a higher peak always wins over a lower neighbor
+            std::sort(peakCands.begin(), peakCands.end(), [](const PeakCand& x, const PeakCand& y) { return x.level > y.level; });
+
         }
         if (peakCands.empty()) { return; }
-
-        // 2. Strongest first, so a higher peak always wins over a lower neighbor
-        std::sort(peakCands.begin(), peakCands.end(), [](const PeakCand& x, const PeakCand& y) { return x.level > y.level; });
 
         // 3. Layout constants that follow the UI scale (DPI / FontGlobalScale are already part of GetFontSize/CalcTextSize)
         const float fontSize = ImGui::GetFontSize();
@@ -1114,6 +1126,7 @@ namespace ImGui {
         latestFFTHold = new float[dataWidth];
 
         // [FEATURE] Preallocate normalization / peak buffers (only here, never inside the draw loop)
+        fftCacheInvalid = true;
         normProfile.assign(dataWidth, 0.0f);
         normFFT.assign(dataWidth, 0.0f);
         normHold.assign(dataWidth, 0.0f);

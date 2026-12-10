@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <cstdint>
+#include <array>
 #include <mutex>
 #include <gui/widgets/bandplan.h>
 #include <imgui/imgui.h>
@@ -257,7 +258,7 @@ namespace ImGui {
         // [FEATURE] Block-wise noise floor estimate, linearly interpolated to one value per pixel (no allocations)
         bool computeNoiseProfile(const float* src, float* out, int n);
         // [FEATURE] Peak search + labels
-        void drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor);
+        void drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor, bool rebuild);
 
         bool waterfallUpdate = false;
 
@@ -365,5 +366,11 @@ namespace ImGui {
         std::vector<float> normHold;
         std::vector<float> noiseEst;
         std::vector<PeakCand> peakCands;
+
+        // [FEATURE] The noise profile, the normalized copy and the peak list are only recomputed when the data or the view changed
+        // (a new FFT line arrived, pan/zoom, settings), not on every UI frame.
+        std::array<double, 12> fftCacheKey = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+        bool fftCacheInvalid = true;
+        bool fftCacheNoiseOK = false;
     };
 };
