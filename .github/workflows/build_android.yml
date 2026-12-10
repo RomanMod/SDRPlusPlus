@@ -30,6 +30,17 @@ jobs:
           working-directory: ${{runner.workspace}}/android-sdr-kit
           run: docker build --progress=plain -t android-sdr-kit .
 
+        # Informational: does the librtlsdr inside the SDR kit know the RTL-SDR Blog V4? (look at the log / job summary)
+        - name: Check librtlsdr for RTL-SDR Blog V4 support
+          continue-on-error: true
+          run: |
+            docker run --rm android-sdr-kit /bin/bash -l -c '
+              for f in $(find / -xdev \( -name "librtlsdr*" -o -name "rtl-sdr*" -o -name "librtlsdr.a" \) -type f 2>/dev/null | head -20); do
+                if grep -aq "Blog V4" "$f"; then echo "V4 SUPPORT FOUND: $f"; else echo "no V4 strings: $f"; fi
+              done' | tee v4check.txt
+            [ -s v4check.txt ] || echo "no librtlsdr files found in the SDR kit image" | tee v4check.txt
+            { echo "### librtlsdr / RTL-SDR Blog V4 check"; echo '```'; cat v4check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
         - name: Build
           run: docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug"
 
