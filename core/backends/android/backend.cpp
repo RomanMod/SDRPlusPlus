@@ -192,7 +192,11 @@ namespace backend {
                 }
             }
 
-            if (_EglDisplay == EGL_NO_DISPLAY) { continue; }
+            // [FIX] This was a busy loop (100% of a core) while there was no display
+            if (_EglDisplay == EGL_NO_DISPLAY) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
 
             if (!pauseRendering) {
                 // Initiate a new frame
@@ -200,8 +204,12 @@ namespace backend {
                 auto dsize = io.DisplaySize;
 
                 // Poll Unicode characters via JNI
-                // FIXME: do not call this every frame because of JNI overhead
-                PollUnicodeChars();
+                // [FIX] This JNI call was made every frame. It is only needed while a text field wants input
+                // (and rarely otherwise, to drain the queue).
+                static int unicodeFrame = 0;
+                if (io.WantTextInput || (++unicodeFrame % 30) == 0) {
+                    PollUnicodeChars();
+                }
 
                 // Open on-screen (soft) input if requested by Dear ImGui
                 static bool WantTextInputLast = false;
