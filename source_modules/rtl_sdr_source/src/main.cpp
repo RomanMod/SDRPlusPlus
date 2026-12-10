@@ -7,6 +7,7 @@
 #include <config.h>
 #include <gui/smgui.h>
 #include <chrono>
+#include <cstring>
 #include <rtl-sdr.h>
 
 #ifdef __ANDROID__
@@ -113,6 +114,34 @@ public:
         else if (code == 1 && in != NULL) { _this->applyDirectSampling(*(int*)in); }
         else if (code == 2 && out != NULL) { *(bool*)out = _this->menuIsSelected; }
         else if (code == 3 && out != NULL) { *(bool*)out = _this->running; }
+        else if (code == 5 && out != NULL) { *(float*)out = _this->tunerAgc ? -1.0f : ((_this->gainId < (int)_this->gainList.size()) ? (float)_this->gainList[_this->gainId] / 10.0f : -1.0f); } // current tuner gain in dB (-1 = AGC)
+        else if (code == 6 && in != NULL) { _this->applyGainDb(*(float*)in); }                                                                                                       // set tuner gain (dB)
+        else if (code == 7 && out != NULL) { *(int*)out = (int)_this->gainList.size(); }                                                                                             // number of gain steps
+        else if (code == 8 && in != NULL && out != NULL) { const int i = *(int*)in; *(float*)out = (i >= 0 && i < (int)_this->gainList.size()) ? (float)_this->gainList[i] / 10.0f : -1.0f; } // gain of step i
+        else if (code == 4 && out != NULL) { *(int*)out = _this->dongleType; } // 0 = unknown (not opened yet), 1 = generic, 2 = RTL-SDR Blog V4
+    }
+
+    // [FEATURE] Sets the manual tuner gain to the nearest available step (used by Top Signals auto gain)
+    void applyGainDb(float db) {
+        if (gainList.empty()) { return; }
+        int best = 0;
+        float bd = 1e9f;
+        for (int i = 0; i < (int)gainList.size(); i++) {
+            const float d = fabsf(((float)gainList[i] / 10.0f) - db);
+            if (d < bd) { bd = d; best = i; }
+        }
+        gainId = best;
+        tunerAgc = false;
+        if (running) {
+            rtlsdr_set_tuner_gain_mode(openDev, 1);
+            rtlsdr_set_tuner_gain(openDev, gainList[gainId]);
+        }
+        if (selectedDevName != "") {
+            config.acquire();
+            config.conf["devices"][selectedDevName]["gain"] = gainId;
+            config.conf["devices"][selectedDevName]["tunerAgc"] = tunerAgc;
+            config.release(true);
+        }
     }
 
     void applyDirectSampling(int mode) {
@@ -348,6 +377,18 @@ private:
             return;
         }
 
+        // [FEATURE] Identify the dongle from its USB strings (RTL-SDR Blog V4 has a built-in upconverter and must NOT use
+        // Direct Sampling). Works even when the driver itself does not know the V4.
+        {
+            char mf[256] = { 0 }, pr[256] = { 0 }, sr[256] = { 0 };
+            if (rtlsdr_get_usb_strings(_this->openDev, mf, pr, sr) == 0) {
+                const bool v4 = (strstr(pr, "V4") != NULL) || (strstr(mf, "RTLSDRBlog") != NULL && strstr(pr, "V4") != NULL);
+                _this->dongleType = v4 ? 2 : 1;
+                _this->dongleInfo = std::string(mf) + " / " + std::string(pr);
+                flog::info("RTL-SDR: manufacturer '{0}', product '{1}', V4 = {2}", mf, pr, v4);
+            }
+        }
+
         flog::info("RTL-SDR Sample Rate: {0}", _this->sampleRate);
 
         rtlsdr_set_sample_rate(_this->openDev, _this->sampleRate);
@@ -456,6 +497,14 @@ private:
         }
 
         if (_this->running) { SmGui::EndDisabled(); }
+
+        // [FEATURE] Show what was detected (known after the first Play)
+        if (_this->dongleType == 2) {
+            SmGui::Text("Detected: RTL-SDR Blog V4 (built-in upconverter, keep Direct Sampling disabled)");
+        }
+        else if (_this->dongleType == 1) {
+            SmGui::Text(("Detected: " + _this->dongleInfo).c_str());
+        }
 
         // Rest of rtlsdr config here
         SmGui::LeftLabel("Direct Sampling");
@@ -618,6 +667,8 @@ private:
     int directSamplingMode = 0;
 
     bool menuIsSelected = false;                                // [FEATURE]
+    int dongleType = 0;                                         // [FEATURE] 0 unknown, 1 generic, 2 Blog V4
+    std::string dongleInfo;                                     // [FEATURE]
     std::chrono::steady_clock::time_point lastAutoRefresh;      // [FIX]
 
     // Handler stuff
