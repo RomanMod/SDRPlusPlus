@@ -48,6 +48,7 @@ struct Run {
     double f0, f1;
     int ds;
     std::vector<Peak> peaks;
+    float gain = -1.0f; // tuner gain used for the sweep (-1 = unknown / AGC)
 };
 
 struct StableSig {
@@ -210,6 +211,9 @@ struct Settings {
     int dsBranch = 2; // 1 = I branch, 2 = Q branch (RTL-SDR Blog V3 and most HF-capable dongles)
     bool warnLowBand = true;
     bool autoSwitchDS = false;
+    float gainDb = 30.0f;
+    bool useGain = false;
+    bool autoGainEach = false;
     int dongle = 0; // 0 = auto-detect, 1 = generic RTL (needs Direct Sampling below 24 MHz), 2 = RTL-SDR Blog V4 (built-in upconverter)
     int repeatMin = 0; // 0 = single sweep, otherwise repeat every N minutes
     bool recordHistory = true;
@@ -221,7 +225,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["dongle"] = dongle;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -238,12 +242,13 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "dongle", dongle); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
         dsBranch = std::clamp<int>(dsBranch, 1, 2);
         dongle = std::clamp<int>(dongle, 0, 2);
+        gainDb = std::clamp<float>(gainDb, 0.0f, 60.0f);
         settleMs = std::clamp<int>(settleMs, 50, 5000);
         dwellMs = std::clamp<int>(dwellMs, 100, 10000);
         repeatMin = std::clamp<int>(repeatMin, 0, 1440);
@@ -303,6 +308,24 @@ private:
     static void rtlSetDS(int m) {
         core::modComManager.callInterface("rtl_sdr_ctl", 1, &m, NULL);
     }
+    static float rtlGetGain() {
+        float g = -1.0f;
+        core::modComManager.callInterface("rtl_sdr_ctl", 5, NULL, &g);
+        return g;
+    }
+    static void rtlSetGain(float g) {
+        core::modComManager.callInterface("rtl_sdr_ctl", 6, &g, NULL);
+    }
+    static int rtlGainCount() {
+        int n = 0;
+        core::modComManager.callInterface("rtl_sdr_ctl", 7, NULL, &n);
+        return n;
+    }
+    static float rtlGainAt(int i) {
+        float g = -1.0f;
+        core::modComManager.callInterface("rtl_sdr_ctl", 8, &i, &g);
+        return g;
+    }
     // 0 = unknown (the dongle was not opened yet, press Play once), 1 = generic, 2 = RTL-SDR Blog V4
     int dongleKind() {
         if (st.dongle != 0) { return st.dongle; }
@@ -351,21 +374,24 @@ private:
         // ---- Sweep range and parameters
         if (running) { ImGui::BeginDisabled(); }
         if (ImGui::CollapsingHeader("Range and sweep##br_h1", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::LeftLabel("Start (Hz)");
+            ImGui::LeftLabel("Start (MHz)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-            if (ImGui::InputDouble("##br_start", &st.startFreq, 100000.0, 1000000.0, "%0.0f")) { st.startFreq = std::max<double>(0.0, round(st.startFreq)); ch = true; }
-            ImGui::LeftLabel("Stop (Hz)");
+            double startMHz = st.startFreq / 1e6;
+            if (ImGui::InputDouble("##br_start", &startMHz, 0.1, 1.0, "%.4f")) { st.startFreq = std::max<double>(0.0, round(startMHz * 1e6)); ch = true; }
+            ImGui::LeftLabel("Stop (MHz)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-            if (ImGui::InputDouble("##br_stop", &st.stopFreq, 100000.0, 1000000.0, "%0.0f")) { st.stopFreq = std::max<double>(0.0, round(st.stopFreq)); ch = true; }
+            double stopMHz = st.stopFreq / 1e6;
+            if (ImGui::InputDouble("##br_stop", &stopMHz, 0.1, 1.0, "%.4f")) { st.stopFreq = std::max<double>(0.0, round(stopMHz * 1e6)); ch = true; }
             ImGui::LeftLabel("Resolution");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             ch |= ImGui::Combo("##br_res", &st.resId, "250 Hz\0" "500 Hz\0" "1 kHz\0" "2.5 kHz\0" "5 kHz\0");
             ImGui::LeftLabel("List size");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             if (ImGui::InputInt("##br_topn", &st.topN, 1, 5)) { st.topN = std::clamp<int>(st.topN, 1, 50); ch = true; }
-            ImGui::LeftLabel("Min spacing (Hz)");
+            ImGui::LeftLabel("Min spacing (kHz)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-            if (ImGui::InputDouble("##br_sep", &st.minSepHz, 1000.0, 5000.0, "%0.0f")) { st.minSepHz = std::clamp<double>(round(st.minSepHz), 0.0, 1000000.0); ch = true; }
+            double sepKHz = st.minSepHz / 1000.0;
+            if (ImGui::InputDouble("##br_sep", &sepKHz, 1.0, 5.0, "%.1f")) { st.minSepHz = std::clamp<double>(round(sepKHz * 1000.0), 0.0, 1000000.0); ch = true; }
             ImGui::LeftLabel("Min SNR (dB)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             ch |= ImGui::SliderFloat("##br_snr", &st.minSnrDb, 0.0f, 30.0f, "%.0f");
@@ -392,6 +418,36 @@ private:
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             int b = st.dsBranch - 1;
             if (ImGui::Combo("##br_branch", &b, "I branch\0" "Q branch (RTL-SDR Blog V3)\0")) { st.dsBranch = b + 1; ch = true; }
+        }
+
+        if (ImGui::CollapsingHeader("Gain (RTL-SDR)##br_hg")) {
+            if (!rtl) {
+                ImGui::TextWrapped("RTL-SDR is not the selected source.");
+            }
+            else {
+                const float g = rtlGetGain();
+                if (g < 0.0f) { ImGui::TextWrapped("Current gain: tuner AGC (automatic)"); }
+                else { ImGui::Text("Current gain: %.1f dB", g); }
+                if (ImGui::Button("Find best gain now##br_fg", ImVec2(w, 0))) { _this->startGainSearch(); }
+                ch |= ImGui::Checkbox("Use saved gain for every sweep##br_ug", &st.useGain);
+                ImGui::LeftLabel("Saved gain (dB)");
+                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                if (ImGui::InputFloat("##br_gdb", &st.gainDb, 1.0f, 5.0f, "%.1f")) { st.gainDb = std::clamp<float>(st.gainDb, 0.0f, 60.0f); ch = true; }
+                ch |= ImGui::Checkbox("Find gain before every sweep##br_ag", &st.autoGainEach);
+                ImGui::TextWrapped("To compare days, keep one fixed gain. Finding it again before every sweep changes the level scale.");
+                std::vector<std::string> lines;
+                std::string msg;
+                {
+                    std::lock_guard<std::mutex> lck(_this->resMtx);
+                    msg = _this->gainMsg;
+                    lines = _this->gainLog;
+                }
+                if (!msg.empty()) { ImGui::TextWrapped("%s", msg.c_str()); }
+                if (!lines.empty() && ImGui::TreeNode("Measurements##br_gl")) {
+                    for (const std::string& l : lines) { ImGui::TextUnformatted(l.c_str()); }
+                    ImGui::TreePop();
+                }
+            }
         }
 
         if (ImGui::CollapsingHeader("Repeat and history##br_h3")) {
@@ -629,6 +685,8 @@ private:
         static const char* dsName[] = { "off", "I", "Q" };
         ImGui::TextWrapped("%s, %.3f-%.3f MHz, Direct Sampling: %s", fmtTime(a.t, "%Y-%m-%d %H:%M").c_str(), a.f0 / 1e6, a.f1 / 1e6, dsName[std::clamp<int>(a.ds, 0, 2)]);
 
+        if (a.gain >= 0.0f) { ImGui::Text("Gain: %.1f dB", a.gain); }
+
         ImGui::LeftLabel("Compare with");
         ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
         ImGui::Combo("##br_cmp", &cmpBack, "Nothing\0" "1 sweep older\0" "2 sweeps older\0" "3 sweeps older\0");
@@ -641,6 +699,9 @@ private:
             ImGui::TextWrapped("Baseline: %s", fmtTime(b.t, "%Y-%m-%d %H:%M").c_str());
             if (a.ds != b.ds) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Direct Sampling differed, levels are not comparable.");
+            }
+            if (a.gain >= 0.0f && b.gain >= 0.0f && fabsf(a.gain - b.gain) > 1.0f) {
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Gain differed (%.1f vs %.1f dB), levels are not comparable.", a.gain, b.gain);
             }
             if (common > 0) {
                 ImGui::TextColored(avg >= 0.0f ? ImVec4(0.4f, 1.0f, 0.4f, 1.0f) : ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
@@ -863,6 +924,7 @@ private:
                     r.f0 = jr["f0"].get<double>();
                     r.f1 = jr["f1"].get<double>();
                     r.ds = jr.contains("ds") ? jr["ds"].get<int>() : 0;
+                    r.gain = jr.contains("g") ? jr["g"].get<float>() : -1.0f;
                     for (auto& jp : jr["p"]) {
                         Peak p;
                         p.freq = jp[0].get<double>();
@@ -884,7 +946,7 @@ private:
         json arr = json::array();
         for (const Run& r : history) {
             json jr;
-            jr["t"] = r.t; jr["f0"] = r.f0; jr["f1"] = r.f1; jr["ds"] = r.ds;
+            jr["t"] = r.t; jr["f0"] = r.f0; jr["f1"] = r.f1; jr["ds"] = r.ds; jr["g"] = r.gain;
             json pa = json::array();
             for (const Peak& p : r.peaks) { pa.push_back(json::array({ p.freq, p.level, p.snr })); }
             jr["p"] = pa;
@@ -957,6 +1019,17 @@ private:
         worker = std::thread(&BandRankerModule::sweepLoop, this);
     }
 
+    void startGainSearch() {
+        stopAndJoin();
+        stopReq = false;
+        running = true;
+        progress = 0.0f;
+        worker = std::thread([this]() {
+            findBestGain();
+            running = false;
+        });
+    }
+
     void stopAndJoin() {
         stopReq = true;
         if (worker.joinable()) { worker.join(); }
@@ -978,6 +1051,189 @@ private:
     void tuneTo(double freq) {
         gui::waterfall.setCenterFrequency(freq);
         sigpath::sourceManager.tune(freq);
+    }
+
+    // ------------------------------------------------------------ auto gain
+    // Measures the noise floor (median) and the strongest peak of the raw FFT at the current tuning. No absolute calibration
+    // is needed: only how both react to a gain step.
+    bool measureSpectrum(double c, float& floorDb, float& peakDb) {
+        std::vector<float> buf, tmp;
+        double sumF = 0.0, sumP = 0.0;
+        int lines = 0;
+        bool haveBase = false;
+        uint64_t baseSerial = 0, lastSerial = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!stopReq && lines < 3) {
+            int size = 0;
+            double cf = 0.0, bw = 0.0;
+            uint64_t serial = 0;
+            const float* raw = gui::waterfall.acquireLatestRawFFT(size, cf, bw, serial);
+            bool use = false;
+            if (raw != NULL) {
+                if (!haveBase) { haveBase = true; baseSerial = serial; lastSerial = serial; }
+                if (serial != lastSerial && serial >= baseSerial + 1 && size >= 64 && bw > 0.0 && fabs(cf - c) < 1.0) {
+                    lastSerial = serial;
+                    buf.assign(raw, raw + size);
+                    use = true;
+                    binHzCache = bw / (double)size;
+                }
+                else if (serial != lastSerial) { lastSerial = serial; }
+                gui::waterfall.releaseLatestRawFFT();
+            }
+            if (use) {
+                const int n = (int)buf.size();
+                const int lo = n / 10, hi = n - (n / 10);
+                const int mid = n / 2;
+                const int dcBins = (int)ceil(dcSkipHz / binHzCache);
+                tmp.clear();
+                float mx = -1000.0f;
+                for (int i = lo; i < hi; i++) {
+                    if (abs(i - mid) <= dcBins) { continue; }
+                    tmp.push_back(buf[(size_t)i]);
+                    if (buf[(size_t)i] > mx) { mx = buf[(size_t)i]; }
+                }
+                if (!tmp.empty()) {
+                    std::nth_element(tmp.begin(), tmp.begin() + (long)(tmp.size() / 2), tmp.end());
+                    sumF += tmp[tmp.size() / 2];
+                    sumP += mx;
+                    lines++;
+                }
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (elapsed > 3000) { break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (lines == 0) { return false; }
+        floorDb = (float)(sumF / lines);
+        peakDb = (float)(sumP / lines);
+        return true;
+    }
+
+    void setGainMsg(const std::string& m) {
+        std::lock_guard<std::mutex> lck(resMtx);
+        gainMsg = m;
+    }
+
+    // Steps the tuner gain up and watches the noise floor and the strongest peak:
+    //  - while the gain is low the floor does not follow it (the ADC noise dominates): more gain still helps;
+    //  - once the floor follows the gain 1:1 the tuner noise dominates, so more gain gives nothing: knee + a small margin;
+    //  - if the strongest peak stops following (compression) or the floor rises faster than the gain (intermodulation),
+    //    the receiver is overloaded: stay below that.
+    bool findBestGain() {
+        {
+            std::lock_guard<std::mutex> lck(resMtx);
+            gainLog.clear();
+        }
+        if (!gui::mainWindow.isPlaying()) { setGainMsg("Start the source first (Play button)"); return false; }
+        if (!rtlSelected()) { setGainMsg("RTL-SDR is not the selected source"); return false; }
+        if (rtlGetDS() != 0) { setGainMsg("Direct Sampling is ON: the tuner gain has no effect there"); return false; }
+        const int n = rtlGainCount();
+        if (n < 4) { setGainMsg("The gain list of the dongle is not available"); return false; }
+        const double BW = gui::waterfall.getBandwidth();
+        if (BW <= 0.0) { setGainMsg("Unknown sample rate"); return false; }
+
+        const float origGain = rtlGetGain();
+        const double origCenter = gui::waterfall.getCenterFrequency();
+        const double usable = BW * 0.8;
+        const Settings S = st;
+
+        std::vector<double> centers;
+        if ((S.stopFreq - S.startFreq) <= usable) { centers.push_back(0.5 * (S.startFreq + S.stopFreq)); }
+        else {
+            centers.push_back(S.startFreq + (usable / 2.0));
+            centers.push_back(0.5 * (S.startFreq + S.stopFreq));
+            centers.push_back(S.stopFreq - (usable / 2.0));
+        }
+
+        // Test gains about 5 dB apart
+        std::vector<float> gains;
+        float last = -100.0f;
+        for (int i = 0; i < n; i++) {
+            const float g = rtlGainAt(i);
+            if (gains.empty() || g >= last + 5.0f || i == n - 1) { gains.push_back(g); last = g; }
+        }
+
+        struct Meas { float g, fl, pk; };
+        std::vector<float> targets;
+        float minOverload = 1000.0f;
+        bool ok = true;
+        const int total = (int)(centers.size() * gains.size());
+        int done = 0;
+
+        for (size_t ci = 0; ci < centers.size() && !stopReq; ci++) {
+            const double c = centers[ci];
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Finding best gain at %.3f MHz...", c / 1e6);
+            setStatus(msg);
+            tuneTo(c);
+            if (!sleepMs(400)) { break; }
+
+            std::vector<Meas> m;
+            for (float g : gains) {
+                if (stopReq) { break; }
+                rtlSetGain(g);
+                if (!sleepMs(250)) { break; }
+                Meas x;
+                x.g = g;
+                if (measureSpectrum(c, x.fl, x.pk)) {
+                    m.push_back(x);
+                    char line[96];
+                    snprintf(line, sizeof(line), "%.2f MHz  gain %4.1f  floor %6.1f  peak %6.1f dB", c / 1e6, g, x.fl, x.pk);
+                    std::lock_guard<std::mutex> lck(resMtx);
+                    gainLog.push_back(line);
+                }
+                done++;
+                progress = (float)done / (float)total;
+            }
+            if (m.size() < 3) { continue; }
+
+            float knee = -1.0f, overload = -1.0f;
+            int kneeIdx = -1;
+            for (size_t i = 1; i < m.size(); i++) {
+                const float dg = m[i].g - m[i - 1].g;
+                if (dg <= 0.0f) { continue; }
+                const float sF = (m[i].fl - m[i - 1].fl) / dg;
+                const float sP = (m[i].pk - m[i - 1].pk) / dg;
+                if (kneeIdx < 0 && sF >= 0.7f) { knee = m[i - 1].g; kneeIdx = (int)i; }
+                else if (kneeIdx >= 0 && overload < 0.0f && (sP < 0.5f || sF > 1.6f)) { overload = m[i - 1].g; }
+            }
+            float target = (knee >= 0.0f) ? (knee + 6.0f) : 25.0f;
+            if (overload >= 0.0f) {
+                target = std::min<float>(target, overload);
+                minOverload = std::min<float>(minOverload, overload);
+            }
+            target = std::max<float>(target, m.front().g);
+            targets.push_back(target);
+        }
+
+        tuneTo(origCenter);
+        if (stopReq || targets.empty()) {
+            if (origGain >= 0.0f) { rtlSetGain(origGain); }
+            setGainMsg(stopReq ? "Gain search stopped" : "Gain search failed: no data (is the source running?)");
+            return false;
+        }
+
+        std::sort(targets.begin(), targets.end());
+        float best = targets[targets.size() / 2];
+        if (minOverload < 1000.0f) { best = std::min<float>(best, minOverload); }
+        rtlSetGain(best);
+        const float applied = rtlGetGain();
+        st.gainDb = (applied >= 0.0f) ? applied : best;
+        st.useGain = true;
+        saveCurrent();
+
+        char msg[200];
+        if (minOverload < 1000.0f) {
+            snprintf(msg, sizeof(msg), "Best gain: %.1f dB (set and saved). Overload starts above about %.0f dB.", st.gainDb, minOverload);
+        }
+        else {
+            snprintf(msg, sizeof(msg), "Best gain: %.1f dB (set and saved). No overload seen up to the maximum gain.", st.gainDb);
+        }
+        setGainMsg(msg);
+        setStatus(msg);
+        progress = 1.0f;
+        (void)ok;
+        return true;
     }
 
     // One sweep, or sweeps every N minutes until Stop
@@ -1016,6 +1272,11 @@ private:
         const int kind = rtl ? dongleKind() : 0;
         const int origDS = rtl ? rtlGetDS() : 0;
         const double origCenter = gui::waterfall.getCenterFrequency();
+        // Gain: either find it again, or use the saved one (a fixed gain keeps the levels comparable between sweeps)
+        if (rtl && rtlGetDS() == 0) {
+            if (S.autoGainEach) { findBestGain(); }
+            else if (S.useGain) { rtlSetGain(S.gainDb); }
+        }
         const double f0 = S.startFreq;
         const double f1 = S.stopFreq;
         const double cellHz = (double)resHz(S.resId);
@@ -1160,6 +1421,7 @@ private:
             r.f0 = f0;
             r.f1 = f1;
             r.ds = dsAtStart;
+            r.gain = rtl ? rtlGetGain() : -1.0f;
             r.peaks = all;
             addRun(r);
         }
@@ -1313,6 +1575,8 @@ private:
     std::vector<float> plotData;
     int64_t lastRunTime = 0;
     std::string exportMsg;
+    std::string gainMsg;
+    std::vector<std::string> gainLog;
 
     std::mutex histMtx;
     std::vector<Run> history;
@@ -1326,6 +1590,7 @@ private:
     int histIdx = 0;  // 0 = newest saved sweep
     int cmpBack = 1;  // compare with the sweep N positions older (0 = no comparison)
 
+    double binHzCache = 1.0;
     std::thread worker;
 };
 
