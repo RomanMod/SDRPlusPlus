@@ -408,6 +408,7 @@ namespace ImGui {
         const float fontSize = ImGui::GetFontSize();
         const float pad = 0.25f * fontSize;
         const float markerH = 0.5f * fontSize;
+        const float topReserve = 1.4f * fontSize; // keep the top strip free for bookmark labels (Frequency Manager)
         const bool twoLine = ((float)n < (40.0f * fontSize)); // narrow (phone portrait) screens: freq and level on two lines
         const double horizScale = (double)n / viewBandwidth;
         const double pxHz = viewBandwidth / (double)n;
@@ -504,7 +505,7 @@ namespace ImGui {
             float yPeak = fftAreaMax.y - ((shown[pc.px] - fftMin) * scaleFactor);
             yPeak = std::clamp<float>(yPeak, fftAreaMin.y + 1.0f, fftAreaMax.y);
             const float bottom = yPeak - markerH - 2.0f;
-            const float top = std::max<float>(bottom - h, fftAreaMin.y + 2.0f);
+            const float top = std::max<float>(bottom - h, fftAreaMin.y + 2.0f + topReserve);
 
             const ImU32 markerCol = IM_COL32(255, 235, 120, 255);
             window->DrawList->AddTriangleFilled(ImVec2(xPeak, yPeak - 1.0f),
