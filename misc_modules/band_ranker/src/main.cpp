@@ -11,6 +11,9 @@
 #include <array>
 #include <atomic>
 #include <cfloat>
+#include <cstdarg>
+#include <deque>
+#include <numeric>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -205,7 +208,8 @@ struct Settings {
     int topN = 10;
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
-    int settleMs = 300;
+    int settleMs = 400;
+    bool verify = true; // re-measure every candidate at two tuning offsets (drops spurs / mis-placed peaks, refines the frequency)
     int dwellMs = 500;
     bool skipDC = true;
     int dsBranch = 2; // 1 = I branch, 2 = Q branch (RTL-SDR Blog V3 and most HF-capable dongles)
@@ -225,7 +229,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -242,7 +246,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -269,6 +273,12 @@ public:
         config.release();
         loadHistory();
         refreshPresetNames();
+        {
+            config.acquire();
+            const bool dbgSaved = config.conf.contains("debug") && config.conf["debug"].is_boolean() && (bool)config.conf["debug"];
+            config.release();
+            if (dbgSaved) { setDebug(true); }
+        }
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
     }
@@ -277,6 +287,8 @@ public:
         gui::menu.removeEntry(name);
         stopAndJoin();
         saveCurrent();
+        std::lock_guard<std::mutex> lck(dbgMtx);
+        if (dbgFile != NULL) { fclose(dbgFile); dbgFile = NULL; }
     }
 
     void postInit() {}
@@ -305,8 +317,13 @@ private:
         core::modComManager.callInterface("rtl_sdr_ctl", 0, NULL, &m);
         return m;
     }
+    static std::atomic<bool>& rtlDirty() {
+        static std::atomic<bool> d{ true };
+        return d;
+    }
     static void rtlSetDS(int m) {
         core::modComManager.callInterface("rtl_sdr_ctl", 1, &m, NULL);
+        rtlDirty() = true;
     }
     static float rtlGetGain() {
         float g = -1.0f;
@@ -315,6 +332,7 @@ private:
     }
     static void rtlSetGain(float g) {
         core::modComManager.callInterface("rtl_sdr_ctl", 6, &g, NULL);
+        rtlDirty() = true;
     }
     static int rtlGainCount() {
         int n = 0;
@@ -335,6 +353,82 @@ private:
         return t;
     }
 
+    // The UI asks the RTL-SDR module about its state a few times per second instead of on every frame
+    struct RtlInfo {
+        bool rtl = false;
+        int kind = 0;
+        int ds = 0;
+        float gain = -1.0f;
+    };
+    RtlInfo rtlCache;
+    std::chrono::steady_clock::time_point rtlCacheT;
+
+    void refreshRtlCache() {
+        const auto now = std::chrono::steady_clock::now();
+        const bool dirty = rtlDirty().exchange(false);
+        if (!dirty && now - rtlCacheT < std::chrono::milliseconds(500)) { return; }
+        rtlCacheT = now;
+        rtlCache.rtl = rtlSelected();
+        rtlCache.kind = rtlCache.rtl ? dongleKind() : 0;
+        rtlCache.ds = rtlCache.rtl ? rtlGetDS() : 0;
+        rtlCache.gain = rtlCache.rtl ? rtlGetGain() : -1.0f;
+    }
+
+    // ------------------------------------------------------------ debug log
+    // Off by default. When on: a ring buffer shown in the Debug section and a log file <app folder>/band_ranker/debug.log.
+    std::atomic<bool> debugOn{ false };
+    std::mutex dbgMtx;
+    std::deque<std::string> dbgLines;
+    FILE* dbgFile = NULL;
+    std::chrono::steady_clock::time_point dbgT0 = std::chrono::steady_clock::now();
+    bool pendingCheck = false;
+    double pendingCheckFreq = 0.0;
+    std::chrono::steady_clock::time_point pendingCheckAt;
+
+    void dbg(const char* fmt, ...) {
+        if (!debugOn) { return; }
+        char buf[600];
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - dbgT0).count();
+        char line[700];
+        snprintf(line, sizeof(line), "[%9.3f] %s", t, buf);
+        std::lock_guard<std::mutex> lck(dbgMtx);
+        dbgLines.push_back(line);
+        while (dbgLines.size() > 400) { dbgLines.pop_front(); }
+        if (dbgFile != NULL) {
+            fputs(line, dbgFile);
+            fputc('\n', dbgFile);
+            fflush(dbgFile);
+        }
+    }
+
+    static std::string debugPath() { return (std::string)core::args["root"] + "/band_ranker/debug.log"; }
+
+    void setDebug(bool on) {
+        {
+            std::lock_guard<std::mutex> lck(dbgMtx);
+            if (dbgFile != NULL) { fclose(dbgFile); dbgFile = NULL; }
+            if (on) {
+                try {
+                    std::filesystem::create_directories((std::string)core::args["root"] + "/band_ranker");
+                    const std::string old = debugPath() + ".old";
+                    remove(old.c_str());
+                    rename(debugPath().c_str(), old.c_str());
+                    dbgFile = fopen(debugPath().c_str(), "w");
+                }
+                catch (...) {}
+            }
+        }
+        debugOn = on;
+        config.acquire();
+        config.conf["debug"] = on;
+        config.release(true);
+        if (on) { dbg("Debug log started. Top Signals v0.3"); }
+    }
+
     // ------------------------------------------------------------------ UI
     static void menuHandler(void* ctx) {
         BandRankerModule* _this = (BandRankerModule*)ctx;
@@ -342,13 +436,15 @@ private:
         const float w = ImGui::GetContentRegionAvail().x;
         const bool running = _this->running;
         bool ch = false;
+        _this->tickTapCheck();
 
         // ---- Dongle hints (RTL-SDR only)
-        const bool rtl = rtlSelected();
-        const int kind = rtl ? _this->dongleKind() : 0;
+        _this->refreshRtlCache();
+        const bool rtl = _this->rtlCache.rtl;
+        const int kind = _this->rtlCache.kind;
         if (rtl && kind == 2) {
             // RTL-SDR Blog V4: built-in upconverter, the driver switches it on by itself below 28.8 MHz
-            if (rtlGetDS() != 0) {
+            if (_this->rtlCache.ds != 0) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "RTL-SDR Blog V4: Direct Sampling is ON. It bypasses the built-in upconverter, keep it OFF.");
                 if (!running && ImGui::Button("Disable Direct Sampling##br_v4_off", ImVec2(w, 0))) { rtlSetDS(0); }
             }
@@ -357,7 +453,7 @@ private:
             }
         }
         else if (rtl && kind == 1 && st.warnLowBand) {
-            const int ds = rtlGetDS();
+            const int ds = _this->rtlCache.ds;
             if (st.startFreq < LOW_BAND_LIMIT && ds == 0) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Range goes below 24 MHz, but Direct Sampling is OFF. The RTL-SDR tuner cannot receive there.");
                 if (!running && ImGui::Button("Enable Direct Sampling##br_ds_on", ImVec2(w, 0))) { rtlSetDS(st.dsBranch); }
@@ -402,6 +498,7 @@ private:
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             if (ImGui::InputInt("##br_dwell", &st.dwellMs, 100, 500)) { st.dwellMs = std::clamp<int>(st.dwellMs, 100, 10000); ch = true; }
             ch |= ImGui::Checkbox("Skip DC spike (overlapped steps)##br_dc", &st.skipDC);
+            ch |= ImGui::Checkbox("Verify and refine each signal (slower, more accurate)##br_ver", &st.verify);
         }
 
         if (ImGui::CollapsingHeader("Dongle and Direct Sampling (RTL-SDR)##br_h2")) {
@@ -425,7 +522,7 @@ private:
                 ImGui::TextWrapped("RTL-SDR is not the selected source.");
             }
             else {
-                const float g = rtlGetGain();
+                const float g = _this->rtlCache.gain;
                 if (g < 0.0f) { ImGui::TextWrapped("Current gain: tuner AGC (automatic)"); }
                 else { ImGui::Text("Current gain: %.1f dB", g); }
                 if (ImGui::Button("Find best gain now##br_fg", ImVec2(w, 0))) { _this->startGainSearch(); }
@@ -498,6 +595,7 @@ private:
         }
 
         _this->drawAskPopup();
+        _this->drawDebugPanel(w);
 
         if (ch) { _this->saveCurrent(); }
 
@@ -586,6 +684,205 @@ private:
     }
 
     // ------------------------------------------------------------- results
+    struct Row {
+        int rank = 0;        // 0 = not in the current top list (gone)
+        double freq = 0.0;
+        float level = 0.0f;
+        float snr = 0.0f;
+        float delta = 0.0f;  // change against the older sweep
+        int status = 3;      // 0 matched, 1 new, 2 gone, 3 no baseline
+        int seen = 0;
+        int covered = 0;
+        float sd = 0.0f;
+    };
+
+    static ImVec4 colUp() { return ImVec4(0.35f, 1.0f, 0.35f, 1.0f); }
+    static ImVec4 colDown() { return ImVec4(1.0f, 0.45f, 0.40f, 1.0f); }
+    static ImVec4 colSame() { return ImVec4(0.45f, 0.85f, 1.0f, 1.0f); }
+    static ImVec4 colNew() { return ImVec4(1.0f, 0.85f, 0.2f, 1.0f); }
+    static ImVec4 colGone() { return ImVec4(1.0f, 0.6f, 0.2f, 1.0f); }
+
+    static ImVec4 statusColor(const Row& r) {
+        if (r.status == 1) { return colNew(); }
+        if (r.status == 2) { return colGone(); }
+        if (r.status == 0) {
+            if (r.delta >= 1.0f) { return colUp(); }
+            if (r.delta <= -1.0f) { return colDown(); }
+            return colSame();
+        }
+        return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    }
+
+    static void drawLegend() {
+        ImGui::TextUnformatted("Colors = change since the older pass:");
+        ImGui::TextColored(colUp(), "stronger");
+        ImGui::SameLine();
+        ImGui::TextColored(colDown(), "weaker");
+        ImGui::SameLine();
+        ImGui::TextColored(colSame(), "same (+-1 dB)");
+        ImGui::TextColored(colNew(), "new");
+        ImGui::SameLine();
+        ImGui::TextColored(colGone(), "gone");
+    }
+
+    // Order of the rows after the user tapped a column header (no tap / third tap = the original strength order)
+    template <class KeyFn>
+    static std::vector<int> sortedOrder(int n, KeyFn key) {
+        std::vector<int> order((size_t)n);
+        std::iota(order.begin(), order.end(), 0);
+        int col = -1;
+        bool asc = true;
+        if (ImGuiTableSortSpecs* sp = ImGui::TableGetSortSpecs()) {
+            if (sp->SpecsCount > 0) {
+                col = (int)sp->Specs[0].ColumnUserID;
+                asc = (sp->Specs[0].SortDirection == ImGuiSortDirection_Ascending);
+            }
+        }
+        if (col >= 0) {
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+                const double ka = key(a, col), kb = key(b, col);
+                return asc ? (ka < kb) : (ka > kb);
+            });
+        }
+        return order;
+    }
+
+    // kind 0 = last sweep (# freq level snr change), 1 = stable (# freq seen level snr), 2 = compare (# freq level change)
+    void drawTable(const char* id, const std::vector<Row>& rows, int kind) {
+        const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate;
+        if (!ImGui::BeginTable(id, (kind == 2) ? 4 : 5, flags)) { return; }
+        // The user id of a column tells the sort which value to use: 0 rank, 1 frequency, 2 level, 3 snr, 4 change, 5 seen
+        ImGui::TableSetupColumn("#", 0, 0.0f, 0);
+        ImGui::TableSetupColumn("Frequency", 0, 0.0f, 1);
+        if (kind == 1) {
+            ImGui::TableSetupColumn("Seen", 0, 0.0f, 5);
+            ImGui::TableSetupColumn("Level", 0, 0.0f, 2);
+            ImGui::TableSetupColumn("SNR", 0, 0.0f, 3);
+        }
+        else if (kind == 0) {
+            ImGui::TableSetupColumn("Level", 0, 0.0f, 2);
+            ImGui::TableSetupColumn("SNR", 0, 0.0f, 3);
+            ImGui::TableSetupColumn("Change", 0, 0.0f, 4);
+        }
+        else {
+            ImGui::TableSetupColumn("Level", 0, 0.0f, 2);
+            ImGui::TableSetupColumn("Change", 0, 0.0f, 4);
+        }
+        ImGui::TableHeadersRow();
+
+        auto key = [&rows](int i, int col) -> double {
+            const Row& r = rows[(size_t)i];
+            switch (col) {
+            case 0: return (r.rank > 0) ? (double)r.rank : 1e9;
+            case 1: return r.freq;
+            case 2: return r.level;
+            case 3: return r.snr;
+            case 4: return (r.status == 1) ? 500.0 : (r.status == 2) ? -500.0 : (r.status == 3) ? -600.0 : (double)r.delta;
+            default: return (r.covered > 0) ? ((double)r.seen / (double)r.covered) + ((double)r.covered * 1e-6) : 0.0;
+            }
+        };
+        const std::vector<int> order = sortedOrder((int)rows.size(), key);
+
+        for (int oi : order) {
+            const Row& r = rows[(size_t)oi];
+            ImGui::TableNextRow();
+            int ci = 0;
+            ImGui::TableSetColumnIndex(ci++);
+            char lbl[48];
+            if (r.rank > 0) { snprintf(lbl, sizeof(lbl), "%d##%s%d", r.rank, id, oi); }
+            else { snprintf(lbl, sizeof(lbl), "gone##%s%d", id, oi); }
+            if (ImGui::Selectable(lbl, false, ImGuiSelectableFlags_SpanAllColumns) && !running) { tuneFromList(r.freq); }
+            ImGui::TableSetColumnIndex(ci++);
+            if (kind != 1 && r.status != 3) { ImGui::TextColored(statusColor(r), "%.4f MHz", r.freq / 1e6); }
+            else { ImGui::Text("%.4f MHz", r.freq / 1e6); }
+            if (kind == 1) {
+                ImGui::TableSetColumnIndex(ci++);
+                ImGui::Text("%d/%d", r.seen, r.covered);
+                ImGui::TableSetColumnIndex(ci++);
+                // Spread between passes: small = a steady signal
+                const ImVec4 c = (r.sd <= 2.0f) ? colUp() : (r.sd >= 5.0f) ? colDown() : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+                ImGui::TextColored(c, "%.1f +-%.1f", r.level, r.sd);
+                ImGui::TableSetColumnIndex(ci++);
+                ImGui::Text("%.1f", r.snr);
+            }
+            else {
+                ImGui::TableSetColumnIndex(ci++);
+                ImGui::Text("%.1f dB", r.level);
+                if (kind == 0) {
+                    ImGui::TableSetColumnIndex(ci++);
+                    ImGui::Text("%.1f", r.snr);
+                }
+                ImGui::TableSetColumnIndex(ci++);
+                if (r.status == 3) { ImGui::TextUnformatted("-"); }
+                else if (r.status == 1) { ImGui::TextColored(statusColor(r), "new"); }
+                else if (r.status == 2) { ImGui::TextColored(statusColor(r), "gone"); }
+                else { ImGui::TextColored(statusColor(r), "%+.1f", r.delta); }
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    // Tune to a signal of the list (and, with the debug log on, check one second later what the receiver really sees there)
+    void tuneFromList(double freq) {
+        if (debugOn) {
+            double off = 0.0;
+            auto it = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
+            if (it != gui::waterfall.vfos.end()) { off = it->second->generalOffset; }
+            dbg("TAP target %.0f Hz | before: center %.0f Hz, VFO offset %.0f Hz", freq, gui::waterfall.getCenterFrequency(), off);
+        }
+        tuner::normalTuning(gui::waterfall.selectedVFO, freq);
+        if (debugOn) {
+            double off = 0.0;
+            auto it = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
+            if (it != gui::waterfall.vfos.end()) { off = it->second->generalOffset; }
+            dbg("TAP after normalTuning: center %.0f Hz, VFO offset %.0f Hz, VFO %.0f Hz", gui::waterfall.getCenterFrequency(), off, gui::waterfall.getCenterFrequency() + off);
+            pendingCheck = true;
+            pendingCheckFreq = freq;
+            pendingCheckAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        }
+    }
+
+    // Debug only: 1.5 s after a tap, measure what the live spectrum shows at the target frequency
+    void tickTapCheck() {
+        if (!pendingCheck || !debugOn || std::chrono::steady_clock::now() < pendingCheckAt) { return; }
+        pendingCheck = false;
+        int size = 0;
+        double cf = 0.0, bw = 0.0;
+        uint64_t serial = 0;
+        const float* raw = gui::waterfall.acquireLatestRawFFT(size, cf, bw, serial);
+        if (raw == NULL) { dbg("TAP CHECK: no raw FFT data"); return; }
+        std::string out;
+        {
+            const double binHz = bw / (double)size;
+            const double mid = (double)size / 2.0;
+            auto idx = [&](double f) { return std::clamp<long>((long)lrint(mid + ((f - cf) / binHz)), 1, size - 2); };
+            const double t = pendingCheckFreq;
+            const long a = idx(t - 5000.0), b = idx(t + 5000.0);
+            long kp = a;
+            for (long k = a; k <= b; k++) { if (raw[k] > raw[kp]) { kp = k; } }
+            std::vector<float> win;
+            for (long k = idx(t - 100000.0); k <= idx(t + 100000.0); k++) {
+                if (fabs(cf + (((double)k - mid) * binHz) - t) > 10000.0) { win.push_back(raw[k]); }
+            }
+            float fl = -1000.0f;
+            if (win.size() > 8) {
+                std::nth_element(win.begin(), win.begin() + (long)(win.size() / 2), win.end());
+                fl = win[win.size() / 2];
+            }
+            long ks = (long)(size / 10);
+            for (long k = size / 10; k < size - (size / 10); k++) {
+                if (labs(k - (long)mid) > 600 && raw[k] > raw[ks]) { ks = k; }
+            }
+            char buf[400];
+            snprintf(buf, sizeof(buf),
+                     "TAP CHECK target %.0f Hz | raw center %.0f Hz BW %.0f | peak within +-5 kHz: %.0f Hz %.1f dB (floor %.1f, snr %.1f) | strongest in view: %.0f Hz %.1f dB",
+                     t, cf, bw, cf + (((double)kp - mid) * binHz), raw[kp], fl, raw[kp] - fl, cf + (((double)ks - mid) * binHz), raw[ks]);
+            out = buf;
+        }
+        gui::waterfall.releaseLatestRawFFT();
+        dbg("%s", out.c_str());
+    }
+
     void drawResults(float width) {
         std::vector<Peak> res;
         std::vector<float> plot;
@@ -610,7 +907,7 @@ private:
                 drawStableTab(width);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("History##br_t3")) {
+            if (ImGui::BeginTabItem("Compare##br_t3")) {
                 drawHistoryTab(width);
                 ImGui::EndTabItem();
             }
@@ -621,42 +918,71 @@ private:
     }
 
     void drawLastTab(float width, const std::vector<Peak>& res, int64_t lastT) {
+        ImGui::TextWrapped("The latest pass, strongest first. Tap a row to tune. Tap a column title to sort (tap # to return to the strength order).");
         if (res.empty()) {
             ImGui::TextUnformatted("No results yet.");
             return;
         }
+
+        // Compare with the previous saved pass
+        std::vector<Row> rows;
+        for (size_t i = 0; i < res.size(); i++) {
+            Row r;
+            r.rank = (int)i + 1;
+            r.freq = res[i].freq;
+            r.level = res[i].level;
+            r.snr = res[i].snr;
+            rows.push_back(r);
+        }
+        int gone = 0;
+        bool haveB = false;
+        {
+            Run a, b;
+            {
+                std::lock_guard<std::mutex> lck(histMtx);
+                const size_t n = history.size();
+                if (n >= 2 && history[n - 1].t == lastT) {
+                    a = history[n - 1];
+                    b = history[n - 2];
+                    haveB = true;
+                }
+            }
+            if (haveB) {
+                std::vector<CmpRow> cmp;
+                float avg = 0.0f;
+                int common = 0;
+                compareRuns(a, b, st.minSepHz, (int)res.size(), cmp, avg, common);
+                for (size_t i = 0; i < cmp.size(); i++) {
+                    if (cmp[i].status == 2) { gone++; continue; }
+                    if (i < rows.size()) {
+                        rows[i].status = cmp[i].status;
+                        rows[i].delta = cmp[i].delta;
+                    }
+                }
+                if (common > 0) {
+                    ImGui::TextColored(avg >= 0.0f ? colUp() : colDown(), "Average change vs the previous pass: %+.1f dB (%d common)", avg, common);
+                }
+            }
+        }
+        if (haveB) {
+            drawLegend();
+            if (gone > 0) { ImGui::TextColored(colGone(), "%d signal(s) of the previous pass are gone, see the Compare tab", gone); }
+        }
+        else {
+            ImGui::TextUnformatted("Change column: needs at least two saved passes.");
+        }
+
         if (ImGui::Button("Copy##br_copy", ImVec2(width * 0.48f, 0))) { ImGui::SetClipboardText(csvLast(res, lastT).c_str()); }
         ImGui::SameLine();
         if (ImGui::Button("Export CSV##br_exp1", ImVec2(width * 0.48f, 0))) {
             exportMsg = writeExport("band_ranker_last_" + fmtTime(lastT, "%Y%m%d_%H%M%S") + ".csv", csvLast(res, lastT));
         }
-        if (ImGui::BeginTable("##br_table", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("#");
-            ImGui::TableSetupColumn("Frequency");
-            ImGui::TableSetupColumn("Level");
-            ImGui::TableSetupColumn("SNR");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < res.size(); i++) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                char lbl[32];
-                snprintf(lbl, sizeof(lbl), "%d##br_row%d", (int)i + 1, (int)i);
-                if (ImGui::Selectable(lbl, false, ImGuiSelectableFlags_SpanAllColumns) && !running) {
-                    tuner::normalTuning(gui::waterfall.selectedVFO, res[i].freq);
-                }
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%.4f MHz", res[i].freq / 1e6);
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%.1f dB", res[i].level);
-                ImGui::TableSetColumnIndex(3);
-                ImGui::Text("%.1f", res[i].snr);
-            }
-            ImGui::EndTable();
-        }
+        drawTable("##br_tl", rows, 0);
     }
 
     // Pages through the saved sweeps (newest first) and compares the shown one with an older one
     void drawHistoryTab(float width) {
+        ImGui::TextWrapped("Browse the saved passes with Newer/Older and compare each with an older pass. Colors show what changed.");
         Run a, b;
         bool haveA = false, haveB = false;
         int n = 0;
@@ -672,7 +998,7 @@ private:
             }
         }
         if (!haveA) {
-            ImGui::TextWrapped("No saved sweeps yet. Every finished sweep is saved automatically (see Repeat and history).");
+            ImGui::TextWrapped("No saved passes yet. Every finished pass is saved automatically (see Repeat and history).");
             return;
         }
 
@@ -684,76 +1010,58 @@ private:
 
         static const char* dsName[] = { "off", "I", "Q" };
         ImGui::TextWrapped("%s, %.3f-%.3f MHz, Direct Sampling: %s", fmtTime(a.t, "%Y-%m-%d %H:%M").c_str(), a.f0 / 1e6, a.f1 / 1e6, dsName[std::clamp<int>(a.ds, 0, 2)]);
-
         if (a.gain >= 0.0f) { ImGui::Text("Gain: %.1f dB", a.gain); }
 
         ImGui::LeftLabel("Compare with");
         ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
-        ImGui::Combo("##br_cmp", &cmpBack, "Nothing\0" "1 sweep older\0" "2 sweeps older\0" "3 sweeps older\0");
+        ImGui::Combo("##br_cmp", &cmpBack, "Nothing\0" "1 pass older\0" "2 passes older\0" "3 passes older\0");
 
-        std::vector<CmpRow> rows;
+        std::vector<CmpRow> cmp;
+        std::vector<Row> rows;
         float avg = 0.0f;
         int common = 0;
         if (haveB) {
-            compareRuns(a, b, st.minSepHz, st.topN, rows, avg, common);
-            ImGui::TextWrapped("Baseline: %s", fmtTime(b.t, "%Y-%m-%d %H:%M").c_str());
+            compareRuns(a, b, st.minSepHz, st.topN, cmp, avg, common);
+            ImGui::TextWrapped("Older pass: %s", fmtTime(b.t, "%Y-%m-%d %H:%M").c_str());
             if (a.ds != b.ds) {
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Direct Sampling differed, levels are not comparable.");
+                ImGui::TextColored(colNew(), "Direct Sampling differed, levels are not comparable.");
             }
             if (a.gain >= 0.0f && b.gain >= 0.0f && fabsf(a.gain - b.gain) > 1.0f) {
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Gain differed (%.1f vs %.1f dB), levels are not comparable.", a.gain, b.gain);
+                ImGui::TextColored(colNew(), "Gain differed (%.1f vs %.1f dB), levels are not comparable.", a.gain, b.gain);
             }
             if (common > 0) {
-                ImGui::TextColored(avg >= 0.0f ? ImVec4(0.4f, 1.0f, 0.4f, 1.0f) : ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
-                                   "Average change: %+.1f dB over %d common signals", avg, common);
+                ImGui::TextColored(avg >= 0.0f ? colUp() : colDown(), "Average change: %+.1f dB over %d common signals", avg, common);
             }
             else {
-                ImGui::TextUnformatted("No common signals with the baseline.");
+                ImGui::TextUnformatted("No common signals with the older pass.");
+            }
+            drawLegend();
+            int rank = 0;
+            for (const CmpRow& c : cmp) {
+                Row r;
+                r.rank = (c.status == 2) ? 0 : ++rank;
+                r.freq = c.freq;
+                r.level = c.level;
+                r.delta = c.delta;
+                r.status = c.status;
+                rows.push_back(r);
             }
         }
         else {
             for (size_t i = 0; i < a.peaks.size() && (int)i < st.topN; i++) {
-                CmpRow r;
-                r.freq = a.peaks[i].freq; r.level = a.peaks[i].level; r.delta = 0.0f; r.status = 3;
+                Row r;
+                r.rank = (int)i + 1;
+                r.freq = a.peaks[i].freq;
+                r.level = a.peaks[i].level;
+                r.snr = a.peaks[i].snr;
                 rows.push_back(r);
             }
         }
 
         if (ImGui::Button("Export CSV##br_exp3", ImVec2(width, 0))) {
-            exportMsg = writeExport("band_ranker_history_" + fmtTime(a.t, "%Y%m%d_%H%M%S") + ".csv", csvCompare(rows, a.t, haveB ? b.t : 0));
+            exportMsg = writeExport("band_ranker_history_" + fmtTime(a.t, "%Y%m%d_%H%M%S") + ".csv", csvCompare(cmp, a.t, haveB ? b.t : 0));
         }
-
-        if (ImGui::BeginTable("##br_table3", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("#");
-            ImGui::TableSetupColumn("Frequency");
-            ImGui::TableSetupColumn("Level");
-            ImGui::TableSetupColumn(haveB ? "Change" : "");
-            ImGui::TableHeadersRow();
-            int rank = 0;
-            for (size_t i = 0; i < rows.size(); i++) {
-                const CmpRow& r = rows[i];
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                char lbl[32];
-                if (r.status == 2) { snprintf(lbl, sizeof(lbl), "gone##br_hrow%d", (int)i); }
-                else { snprintf(lbl, sizeof(lbl), "%d##br_hrow%d", ++rank, (int)i); }
-                if (ImGui::Selectable(lbl, false, ImGuiSelectableFlags_SpanAllColumns) && !running) {
-                    tuner::normalTuning(gui::waterfall.selectedVFO, r.freq);
-                }
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%.4f MHz", r.freq / 1e6);
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%.1f dB", r.level);
-                ImGui::TableSetColumnIndex(3);
-                if (!haveB || r.status == 3) { ImGui::TextUnformatted("-"); }
-                else if (r.status == 1) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "new"); }
-                else if (r.status == 2) { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "was here"); }
-                else if (r.delta >= 1.0f) { ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "%+.1f", r.delta); }
-                else if (r.delta <= -1.0f) { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%+.1f", r.delta); }
-                else { ImGui::Text("%+.1f", r.delta); }
-            }
-            ImGui::EndTable();
-        }
+        drawTable("##br_tc", rows, 2);
     }
 
     static std::string csvCompare(const std::vector<CmpRow>& rows, int64_t t, int64_t baseT) {
@@ -770,6 +1078,7 @@ private:
     }
 
     void drawStableTab(float width) {
+        ImGui::TextWrapped("Signals that keep coming back. Seen 3/4 = found in 3 of the 4 saved passes that covered this frequency. Level +-x = how much the level varies between passes (green = steady).");
         // Recompute only when something relevant changed (never every frame)
         const std::array<double, 8> key = { st.startFreq, st.stopFreq, (double)st.stableDays, (double)st.stableMinPresence,
                                             st.stableRankBySnr ? 1.0 : 0.0, (double)st.topN, st.minSepHz, (double)histVersion };
@@ -780,7 +1089,7 @@ private:
                                    st.stableRankBySnr, st.topN, st.startFreq, st.stopFreq);
         }
         if (stable.empty()) {
-            ImGui::TextWrapped("Nothing stable yet. Needs at least 2 saved sweeps of this range; signals must be seen in at least %d%% of them.", st.stableMinPresence);
+            ImGui::TextWrapped("Nothing stable yet. It needs at least 2 saved passes of this range, and a signal must be seen in at least %d%% of them.", st.stableMinPresence);
             return;
         }
         if (ImGui::Button("Copy##br_copy2", ImVec2(width * 0.48f, 0))) { ImGui::SetClipboardText(csvStable(stable).c_str()); }
@@ -788,33 +1097,189 @@ private:
         if (ImGui::Button("Export CSV##br_exp2", ImVec2(width * 0.48f, 0))) {
             exportMsg = writeExport("band_ranker_stable_" + fmtTime((int64_t)time(NULL), "%Y%m%d_%H%M%S") + ".csv", csvStable(stable));
         }
-        if (ImGui::BeginTable("##br_table2", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("#");
-            ImGui::TableSetupColumn("Frequency");
-            ImGui::TableSetupColumn("Seen");
-            ImGui::TableSetupColumn("Level");
-            ImGui::TableSetupColumn("SNR");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < stable.size(); i++) {
-                const StableSig& s = stable[i];
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                char lbl[32];
-                snprintf(lbl, sizeof(lbl), "%d##br_srow%d", (int)i + 1, (int)i);
-                if (ImGui::Selectable(lbl, false, ImGuiSelectableFlags_SpanAllColumns) && !running) {
-                    tuner::normalTuning(gui::waterfall.selectedVFO, s.freq);
-                }
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%.4f MHz", s.freq / 1e6);
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%d/%d", s.present, s.covered);
-                ImGui::TableSetColumnIndex(3);
-                ImGui::Text("%.1f +-%.1f", s.medLevel, s.sdLevel);
-                ImGui::TableSetColumnIndex(4);
-                ImGui::Text("%.1f", s.medSnr);
-            }
-            ImGui::EndTable();
+        std::vector<Row> rows;
+        for (size_t i = 0; i < stable.size(); i++) {
+            Row r;
+            r.rank = (int)i + 1;
+            r.freq = stable[i].freq;
+            r.level = stable[i].medLevel;
+            r.snr = stable[i].medSnr;
+            r.seen = stable[i].present;
+            r.covered = stable[i].covered;
+            r.sd = stable[i].sdLevel;
+            rows.push_back(r);
         }
+        drawTable("##br_ts", rows, 1);
+    }
+
+    // ----------------------------------------------------- verification pass
+    // Measures the stretch of spectrum around `target` in a fresh capture tuned so that the target is 0.2-0.3 of the bandwidth
+    // away from the center (far from the DC spike). Returns the refined frequency, the level and the SNR over the local floor.
+    bool measurePeakAt(double c, double target, double cellHz, double& fOut, float& lvOut, float& snrOut) {
+        const double span = 150000.0;
+        std::vector<float> acc;
+        int lines = 0;
+        bool haveBase = false;
+        uint64_t baseSerial = 0, lastSerial = 0;
+        long kLo = 0, kHi = -1;
+        double cfUsed = 0.0, bhz = 1.0;
+        int sizeUsed = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!stopReq && lines < 4) {
+            int size = 0;
+            double cf = 0.0, bw = 0.0;
+            uint64_t serial = 0;
+            const float* raw = gui::waterfall.acquireLatestRawFFT(size, cf, bw, serial);
+            if (raw != NULL) {
+                if (!haveBase) { haveBase = true; baseSerial = serial; lastSerial = serial; }
+                if (serial != lastSerial && serial >= baseSerial + 2 && size >= 64 && bw > 0.0 && fabs(cf - c) < 1.0) {
+                    lastSerial = serial;
+                    const double binHz = bw / (double)size;
+                    const double mid = (double)size / 2.0;
+                    if (lines == 0) {
+                        kLo = std::clamp<long>((long)floor(mid + ((target - span - cf) / binHz)), 1, size - 2);
+                        kHi = std::clamp<long>((long)ceil(mid + ((target + span - cf) / binHz)), 1, size - 2);
+                        acc.assign((size_t)std::max<long>(0, kHi - kLo + 1), 0.0f);
+                        cfUsed = cf;
+                        bhz = binHz;
+                        sizeUsed = size;
+                    }
+                    if (size == sizeUsed && kHi - kLo > 8) {
+                        for (long k = kLo; k <= kHi; k++) { acc[(size_t)(k - kLo)] += raw[k]; }
+                        lines++;
+                    }
+                }
+                else if (serial != lastSerial) {
+                    lastSerial = serial;
+                }
+                gui::waterfall.releaseLatestRawFFT();
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (elapsed > 3500) { break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (lines == 0 || kHi - kLo <= 8) { return false; }
+        for (float& v : acc) { v /= (float)lines; }
+        const double mid = (double)sizeUsed / 2.0;
+        auto freqOf = [&](long k) { return cfUsed + (((double)k - mid) * bhz); };
+
+        std::vector<float> tmp;
+        for (long k = kLo; k <= kHi; k++) {
+            if (fabs(freqOf(k) - target) > 10000.0) { tmp.push_back(acc[(size_t)(k - kLo)]); }
+        }
+        if (tmp.size() < 16) { return false; }
+        std::nth_element(tmp.begin(), tmp.begin() + (long)(tmp.size() / 2), tmp.end());
+        const float floorDb = tmp[tmp.size() / 2];
+
+        const double win = std::max<double>(3000.0, 2.0 * cellHz);
+        long k0 = -1;
+        float best = -1000.0f;
+        for (long k = kLo + 1; k < kHi; k++) {
+            if (fabs(freqOf(k) - target) <= win && acc[(size_t)(k - kLo)] > best) { best = acc[(size_t)(k - kLo)]; k0 = k; }
+        }
+        if (k0 < 0) { return false; }
+        const float ya = acc[(size_t)(k0 - 1 - kLo)];
+        const float yb = acc[(size_t)(k0 - kLo)];
+        const float yc = acc[(size_t)(k0 + 1 - kLo)];
+        double delta = 0.0;
+        float level = yb;
+        const float denom = ya - (2.0f * yb) + yc;
+        if (yb >= ya && yb >= yc && denom < -1e-6f) {
+            delta = std::clamp<double>(0.5 * (double)(ya - yc) / (double)denom, -0.5, 0.5);
+            level = yb - (0.25f * (ya - yc) * (float)delta);
+        }
+        fOut = freqOf(k0) + (delta * bhz);
+        lvOut = level;
+        snrOut = level - floorDb;
+        return true;
+    }
+
+    // Every candidate is measured again at two different tuning offsets. A real signal shows up in both at the same
+    // frequency; spurs, images and peaks placed wrongly by the stitching do not. The frequency is refined to the real peak.
+    std::vector<Peak> verifyPeaks(const std::vector<Peak>& cands, double BW, const Settings& S, bool rtl, int kind) {
+        std::vector<Peak> out;
+        const double cellHz = (double)resHz(S.resId);
+        const float minSnr = std::max<float>(3.0f, S.minSnrDb - 3.0f);
+        dbg("VERIFY %d candidates (min snr %.1f)", (int)cands.size(), minSnr);
+        for (size_t i = 0; i < cands.size() && out.size() < 30 && !stopReq; i++) {
+            const Peak& cd = cands[i];
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Verifying %d/%d: %.4f MHz", (int)i + 1, (int)cands.size(), cd.freq / 1e6);
+            setStatus(msg);
+            progress = (float)i / (float)cands.size();
+
+            const double centers[2] = { cd.freq + (0.2 * BW), (cd.freq - (0.2 * BW) >= 100000.0) ? (cd.freq - (0.2 * BW)) : (cd.freq + (0.32 * BW)) };
+            double fs[2] = { 0.0, 0.0 };
+            float lv[2] = { 0.0f, 0.0f }, sn[2] = { 0.0f, 0.0f };
+            bool ok = true;
+            for (int j = 0; j < 2 && ok; j++) {
+                if (perStepDS && rtl && kind == 1) {
+                    const int want = (centers[j] < LOW_BAND_LIMIT) ? S.dsBranch : 0;
+                    if (rtlGetDS() != want) { rtlSetDS(want); }
+                }
+                tuneTo(centers[j]);
+                if (!sleepMs(S.settleMs)) { ok = false; break; }
+                ok = measurePeakAt(centers[j], cd.freq, cellHz, fs[j], lv[j], sn[j]);
+                if (!ok) { dbg("  %.4f MHz: no data at center %.0f", cd.freq / 1e6, centers[j]); }
+                else if (sn[j] < minSnr) {
+                    dbg("  %.4f MHz: REJECTED (snr %.1f at center %.0f)", cd.freq / 1e6, sn[j], centers[j]);
+                    ok = false;
+                }
+            }
+            if (!ok) { continue; }
+            if (fabs(fs[0] - fs[1]) > std::max<double>(2500.0, 2.0 * cellHz)) {
+                dbg("  %.4f MHz: REJECTED (%.0f Hz vs %.0f Hz in the two captures)", cd.freq / 1e6, fs[0], fs[1]);
+                continue;
+            }
+            Peak v;
+            v.freq = 0.5 * (fs[0] + fs[1]);
+            v.level = std::min<float>(lv[0], lv[1]);
+            v.snr = std::min<float>(sn[0], sn[1]);
+            dbg("  %.4f MHz: OK -> %.1f Hz refined %.0f, level %.1f dB, snr %.1f", cd.freq / 1e6, v.freq, v.freq - cd.freq, v.level, v.snr);
+            out.push_back(v);
+        }
+        std::sort(out.begin(), out.end(), [](const Peak& x, const Peak& y) { return x.level > y.level; });
+        std::vector<Peak> res;
+        for (const Peak& p : out) {
+            bool near = false;
+            for (const Peak& q : res) {
+                if (fabs(p.freq - q.freq) < S.minSepHz) { near = true; break; }
+            }
+            if (!near) { res.push_back(p); }
+        }
+        dbg("VERIFY done: %d of %d candidates confirmed", (int)res.size(), (int)cands.size());
+        return res;
+    }
+
+    // ---------------------------------------------------------- debug panel
+    void drawDebugPanel(float w) {
+        if (!ImGui::CollapsingHeader("Debug (testing only)##br_hd")) { return; }
+        bool on = debugOn;
+        if (ImGui::Checkbox("Enable debug log##br_dbg", &on)) { setDebug(on); }
+        ImGui::TextWrapped("Log file: %s", debugPath().c_str());
+        ImGui::TextWrapped("With the log on, tapping a signal in a list also records what the receiver sees there. Switch it off when you are done: it costs CPU.");
+        if (!on) { return; }
+        const float half = (w - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        std::vector<std::string> lines;
+        {
+            std::lock_guard<std::mutex> lck(dbgMtx);
+            lines.assign(dbgLines.begin(), dbgLines.end());
+        }
+        if (ImGui::Button("Clear##br_dclr", ImVec2(half, 0))) {
+            std::lock_guard<std::mutex> lck(dbgMtx);
+            dbgLines.clear();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Copy##br_dcpy", ImVec2(half, 0))) {
+            std::string all;
+            for (const std::string& l : lines) { all += l; all += '\n'; }
+            ImGui::SetClipboardText(all.c_str());
+        }
+        if (ImGui::BeginChild("##br_dlog", ImVec2(w, 220.0f * style::uiScale), true)) {
+            for (const std::string& l : lines) { ImGui::TextWrapped("%s", l.c_str()); }
+            if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f) { ImGui::SetScrollHereY(1.0f); }
+        }
+        ImGui::EndChild();
     }
 
     // -------------------------------------------------------------- export
@@ -1303,6 +1768,8 @@ private:
             }
         }
 
+        dbg("SWEEP %.4f-%.4f MHz  BW %.0f Hz  cell %.0f Hz  %d centers  settle %d ms  dwell %d ms  verify %d  DS %d  gain %.1f dB  dongle %d",
+            f0 / 1e6, f1 / 1e6, BW, cellHz, (int)centers.size(), S.settleMs, S.dwellMs, (int)S.verify, origDS, rtl ? rtlGetGain() : -1.0f, kind);
         std::vector<float> level((size_t)nCells, -1000.0f);
         std::vector<float> acc;
         int failedSteps = 0;
@@ -1385,6 +1852,8 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
 
+            dbg("  step %d/%d center %.0f Hz  cells %d..%d  lines %d  took %lld ms", (int)s + 1, (int)centers.size(), c, cA, cB, lines,
+                (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
             if (lines == 0) { failedSteps++; continue; }
 
             for (int k = 0; k < cn; k++) {
@@ -1392,19 +1861,27 @@ private:
                 if (skip > 0.0 && fabs(fc - c) < skip) { continue; }
                 const float avg = acc[(size_t)k] / (float)lines;
                 float& dst = level[(size_t)(cA + k)];
-                if (avg > dst) { dst = avg; }
+                // Overlapping captures: keep the LOWER value. A real signal is seen at the same level in every capture, while
+                // spurs tied to one tuning (LO leakage, images, stale data of the previous tuning) are not.
+                dst = (dst < -500.0f) ? avg : std::min<float>(dst, avg);
             }
 
             progress = (float)(s + 1) / (float)centers.size();
             updatePlot(level);
         }
 
+        // Rank (keep up to 50 for the history, show topN)
+        std::vector<Peak> all = findPeaks(level, f0, cellHz, S.verify ? std::max<int>(2 * S.topN, 20) : 50, S.minSepHz, S.minSnrDb);
+        dbg("CANDIDATES from the stitched spectrum: %d", (int)all.size());
+        for (size_t i = 0; i < all.size() && i < 20; i++) { dbg("  cand %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, all[i].freq / 1e6, all[i].level, all[i].snr); }
+        if (S.verify && !stopReq && !all.empty()) {
+            all = verifyPeaks(all, BW, S, rtl, kind);
+        }
+
         // Back to where the user was
         if (perStepDS && rtl && rtlGetDS() != origDS) { rtlSetDS(origDS); }
         tuneTo(origCenter);
 
-        // Rank (keep up to 50 for the history, show topN)
-        std::vector<Peak> all = findPeaks(level, f0, cellHz, 50, S.minSepHz, S.minSnrDb);
         std::vector<Peak> shown(all.begin(), all.begin() + std::min<size_t>(all.size(), (size_t)S.topN));
         const int64_t now = (int64_t)time(NULL);
         {
@@ -1437,6 +1914,8 @@ private:
             snprintf(msg, sizeof(msg), "Done: %d signals in %.3f-%.3f MHz.", (int)shown.size(), f0 / 1e6, f1 / 1e6);
         }
         setStatus(msg);
+        dbg("%s", msg);
+        for (size_t i = 0; i < shown.size(); i++) { dbg("  result %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, shown[i].freq / 1e6, shown[i].level, shown[i].snr); }
         progress = 1.0f;
     }
 
