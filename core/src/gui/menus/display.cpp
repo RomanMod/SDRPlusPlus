@@ -9,6 +9,7 @@
 #include <gui/style.h>
 #include <utils/optionlist.h>
 #include <algorithm>
+#include <utils/flog.h>
 
 namespace displaymenu {
     bool showWaterfall;
@@ -31,6 +32,9 @@ namespace displaymenu {
     bool showPeakLabels = true;      // [FEATURE]
     int peakThresholdDb = 12;        // [FEATURE]
     bool normalizeSpectrum = false;  // [FEATURE]
+    bool debugLog = false;           // [FEATURE]
+    int maxFpsId = 0;                // [FEATURE]
+    const int maxFpsValues[] = { 0, 60, 30, 20, 15 };
 
     OptionList<int, int> fftSizes;
     OptionList<float, float> uiScales;
@@ -116,6 +120,14 @@ namespace displaymenu {
         gui::waterfall.showPeakLabels = showPeakLabels;
         gui::waterfall.peakThresholdDb = (float)peakThresholdDb;
         gui::waterfall.normalizeSpectrum = normalizeSpectrum;
+
+        // [FEATURE] Debug log file and frame limiter
+        if (core::configManager.conf.contains("debugLog") && core::configManager.conf["debugLog"].is_boolean()) { debugLog = core::configManager.conf["debugLog"]; }
+        if (core::configManager.conf.contains("maxFps") && core::configManager.conf["maxFps"].is_number()) {
+            const int mf = core::configManager.conf["maxFps"];
+            for (int i = 0; i < 5; i++) { if (maxFpsValues[i] == mf) { maxFpsId = i; } }
+        }
+        gui::mainWindow.maxFps = maxFpsValues[maxFpsId];
 
         // Define and load UI scales
         uiScales.define(1.0f, "100%", 1.0f);
@@ -228,6 +240,28 @@ namespace displaymenu {
             core::configManager.acquire();
             core::configManager.conf["normalizeSpectrum"] = normalizeSpectrum;
             core::configManager.release(true);
+        }
+
+        // [FEATURE] Less CPU: limit the UI frame rate
+        ImGui::LeftLabel("Max FPS");
+        ImGui::FillWidth();
+        if (ImGui::Combo("##sdrpp_max_fps", &maxFpsId, "Unlimited (screen rate)\0" "60\0" "30\0" "20\0" "15\0")) {
+            gui::mainWindow.maxFps = maxFpsValues[maxFpsId];
+            core::configManager.acquire();
+            core::configManager.conf["maxFps"] = maxFpsValues[maxFpsId];
+            core::configManager.release(true);
+        }
+
+        // [FEATURE] Debug log (testing only, it slows the app down a little)
+        if (ImGui::Checkbox("Debug log to file (testing only)##_sdrpp", &debugLog)) {
+            flog::setLogFile(debugLog ? ((std::string)core::args["root"] + "/sdrpp_debug.log") : std::string(""));
+            if (debugLog) { flog::info("Debug log enabled"); }
+            core::configManager.acquire();
+            core::configManager.conf["debugLog"] = debugLog;
+            core::configManager.release(true);
+        }
+        if (debugLog) {
+            ImGui::TextWrapped("Log file: %s/sdrpp_debug.log (the previous run is kept as .old)", ((std::string)core::args["root"]).c_str());
         }
 
         ImGui::LeftLabel("High-DPI Scaling");
