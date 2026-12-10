@@ -19,6 +19,7 @@ void ConfigManager::load(json def, bool lock) {
     if (lock) { mtx.lock(); }
     if (path == "") {
         flog::error("Config manager tried to load file with no path specified");
+        if (lock) { mtx.unlock(); } // [FIX] the mutex used to stay locked here (later deadlock)
         return;
     }
     if (!std::filesystem::exists(path)) {
@@ -28,6 +29,7 @@ void ConfigManager::load(json def, bool lock) {
     }
     if (!std::filesystem::is_regular_file(path)) {
         flog::error("Config file '{0}' isn't a file", path);
+        if (lock) { mtx.unlock(); } // [FIX]
         return;
     }
 
@@ -46,9 +48,22 @@ void ConfigManager::load(json def, bool lock) {
 
 void ConfigManager::save(bool lock) {
     if (lock) { mtx.lock(); }
-    std::ofstream file(path.c_str());
-    file << conf.dump(4);
-    file.close();
+    // [FIX] Write to a temporary file and rename it: killing the app in the middle of a save (swiping it away, battery
+    // saver, crash) can no longer leave a half-written config behind.
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream file(tmp.c_str());
+        file << conf.dump(4);
+        file.close();
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        // Fallback: direct write
+        std::ofstream file(path.c_str());
+        file << conf.dump(4);
+        file.close();
+    }
     if (lock) { mtx.unlock(); }
 }
 
