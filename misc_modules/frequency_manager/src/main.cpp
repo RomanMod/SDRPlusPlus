@@ -14,6 +14,9 @@
 #include <gui/dialogs/dialog_box.h>
 #include <fstream>
 #include <filesystem>
+#include <cctype>
+#include <cstring>
+#include <cstdio>
 #include <algorithm>
 #include <ctime>
 
