@@ -29,6 +29,7 @@ public:
     bool isPlaying();
 
     bool lockWaterfallControls = false;
+    int maxFps = 0; // [FEATURE] 0 = unlimited
     bool playButtonLocked = false;
 
     Event<bool> onPlayStateChange;

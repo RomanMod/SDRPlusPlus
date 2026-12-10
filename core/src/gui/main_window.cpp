@@ -1,3 +1,5 @@
+#include <chrono>
+#include <thread>
 #include <gui/main_window.h>
 #include <gui/gui.h>
 #include "imgui.h"
@@ -258,6 +260,16 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
 }
 
 void MainWindow::draw() {
+    // [FEATURE] Frame limiter: the UI is redrawn at the screen rate (60 FPS) all the time, which is a big part of the CPU
+    // load on a phone. Limiting it to 30 FPS or less roughly halves that part.
+    if (maxFps > 0) {
+        static std::chrono::steady_clock::time_point lastFrame = std::chrono::steady_clock::now();
+        const auto target = std::chrono::microseconds(1000000 / maxFps);
+        const auto elapsed = std::chrono::steady_clock::now() - lastFrame;
+        if (elapsed < target) { std::this_thread::sleep_for(target - elapsed); }
+        lastFrame = std::chrono::steady_clock::now();
+    }
+
     ImGui::Begin("Main", NULL, WINDOW_FLAGS);
     ImVec4 textCol = ImGui::GetStyleColorVec4(ImGuiCol_Text);
 
