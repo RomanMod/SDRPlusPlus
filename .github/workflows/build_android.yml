@@ -42,7 +42,22 @@ jobs:
             { echo "### librtlsdr / RTL-SDR Blog V4 check"; echo '```'; cat v4check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
         - name: Build
-          run: docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug"
+          shell: bash
+          run: |
+            set -o pipefail
+            docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug" 2>&1 | tee build.log
+
+        # When the build fails, the first compiler errors are shown on the run's Summary page (no need to dig through the log)
+        - name: Show build errors in the summary
+          if: failure()
+          shell: bash
+          run: |
+            {
+              echo "### Build errors (first ones)"
+              echo '```'
+              grep -n -E "error:|fatal error|undefined reference|What went wrong|Execution failed|FAILED" -A4 build.log | head -90
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
 
         - name: Recover APK
           working-directory: ${{runner.workspace}}
