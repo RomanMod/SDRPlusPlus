@@ -15,6 +15,11 @@ namespace flog {
     // IO functions
     void __log__(Type type, const char* fmt, const std::vector<std::string>& args);
 
+    // [FEATURE] Optional log file for testing (empty path = off). The previous file is kept as <path>.old.
+    // Every line is flushed immediately, so the last line shows where a hang happened.
+    void setLogFile(const std::string& path);
+    bool logFileEnabled();
+
     // Conversion functions
     std::string __toString__(bool value);
     std::string __toString__(char value);

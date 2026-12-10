@@ -1,4 +1,7 @@
 #include "flog.h"
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <mutex>
 #include <chrono>
 #include <string.h>
@@ -21,6 +24,24 @@
 
 namespace flog {
     std::mutex outMtx;
+    static FILE* logFile = NULL; // [FEATURE]
+
+    void setLogFile(const std::string& path) {
+        std::lock_guard<std::mutex> lck(outMtx);
+        if (logFile != NULL) {
+            fclose(logFile);
+            logFile = NULL;
+        }
+        if (path.empty()) { return; }
+        const std::string old = path + ".old";
+        remove(old.c_str());
+        rename(path.c_str(), old.c_str());
+        logFile = fopen(path.c_str(), "w");
+    }
+
+    bool logFileEnabled() {
+        return logFile != NULL;
+    }
 
     const char* TYPE_STR[_TYPE_COUNT] = {
         "DEBUG",
@@ -149,6 +170,12 @@ namespace flog {
         // Write to output
         {
             std::lock_guard<std::mutex> lck(outMtx);
+
+            // [FEATURE] Log file
+            if (logFile != NULL) {
+                fprintf(logFile, "[%02d:%02d:%02d] [%s] %s\n", nowc->tm_hour, nowc->tm_min, nowc->tm_sec, TYPE_STR[type], out.c_str());
+                fflush(logFile);
+            }
 #if defined(_WIN32)
             // Get output handle and return if invalid
             int wOutStream = (type == TYPE_ERROR) ? STD_ERROR_HANDLE  : STD_OUTPUT_HANDLE;
