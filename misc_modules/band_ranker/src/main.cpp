@@ -210,6 +210,7 @@ struct Settings {
     int dsBranch = 2; // 1 = I branch, 2 = Q branch (RTL-SDR Blog V3 and most HF-capable dongles)
     bool warnLowBand = true;
     bool autoSwitchDS = false;
+    int dongle = 0; // 0 = auto-detect, 1 = generic RTL (needs Direct Sampling below 24 MHz), 2 = RTL-SDR Blog V4 (built-in upconverter)
     int repeatMin = 0; // 0 = single sweep, otherwise repeat every N minutes
     bool recordHistory = true;
     int stableDays = 7;
@@ -220,7 +221,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["dongle"] = dongle;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -237,11 +238,12 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "dongle", dongle); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
         dsBranch = std::clamp<int>(dsBranch, 1, 2);
+        dongle = std::clamp<int>(dongle, 0, 2);
         settleMs = std::clamp<int>(settleMs, 50, 5000);
         dwellMs = std::clamp<int>(dwellMs, 100, 10000);
         repeatMin = std::clamp<int>(repeatMin, 0, 1440);
@@ -301,6 +303,14 @@ private:
     static void rtlSetDS(int m) {
         core::modComManager.callInterface("rtl_sdr_ctl", 1, &m, NULL);
     }
+    // 0 = unknown (the dongle was not opened yet, press Play once), 1 = generic, 2 = RTL-SDR Blog V4
+    int dongleKind() {
+        if (st.dongle != 0) { return st.dongle; }
+        if (!core::modComManager.interfaceExists("rtl_sdr_ctl")) { return 0; }
+        int t = 0;
+        core::modComManager.callInterface("rtl_sdr_ctl", 4, NULL, &t);
+        return t;
+    }
 
     // ------------------------------------------------------------------ UI
     static void menuHandler(void* ctx) {
@@ -310,9 +320,20 @@ private:
         const bool running = _this->running;
         bool ch = false;
 
-        // ---- Direct sampling reminder (RTL-SDR only)
+        // ---- Dongle hints (RTL-SDR only)
         const bool rtl = rtlSelected();
-        if (rtl && st.warnLowBand) {
+        const int kind = rtl ? _this->dongleKind() : 0;
+        if (rtl && kind == 2) {
+            // RTL-SDR Blog V4: built-in upconverter, the driver switches it on by itself below 28.8 MHz
+            if (rtlGetDS() != 0) {
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "RTL-SDR Blog V4: Direct Sampling is ON. It bypasses the built-in upconverter, keep it OFF.");
+                if (!running && ImGui::Button("Disable Direct Sampling##br_v4_off", ImVec2(w, 0))) { rtlSetDS(0); }
+            }
+            if (st.startFreq < 500000.0) {
+                ImGui::TextWrapped("Note: the V4 is specified from 500 kHz, below that reception is weak.");
+            }
+        }
+        else if (rtl && kind == 1 && st.warnLowBand) {
             const int ds = rtlGetDS();
             if (st.startFreq < LOW_BAND_LIMIT && ds == 0) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "Range goes below 24 MHz, but Direct Sampling is OFF. The RTL-SDR tuner cannot receive there.");
@@ -357,14 +378,20 @@ private:
             ch |= ImGui::Checkbox("Skip DC spike (overlapped steps)##br_dc", &st.skipDC);
         }
 
-        if (ImGui::CollapsingHeader("Direct sampling (RTL-SDR)##br_h2")) {
-            ch |= ImGui::Checkbox("Remind me below 24 MHz##br_warn", &st.warnLowBand);
+        if (ImGui::CollapsingHeader("Dongle and Direct Sampling (RTL-SDR)##br_h2")) {
+            ImGui::LeftLabel("Dongle");
+            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+            ch |= ImGui::Combo("##br_dongle", &st.dongle, "Auto-detect\0" "Generic RTL (Direct Sampling below 24 MHz)\0" "RTL-SDR Blog V4 (built-in upconverter)\0");
+            if (!rtl) { ImGui::TextWrapped("RTL-SDR is not the selected source: no hints, no switching."); }
+            else if (kind == 2) { ImGui::TextWrapped("RTL-SDR Blog V4: Direct Sampling stays OFF. Reminders about I/Q are disabled."); }
+            else if (kind == 1) { ImGui::TextWrapped("Generic RTL-SDR: Direct Sampling is needed below 24 MHz."); }
+            else { ImGui::TextWrapped("Dongle type is not known yet. Press Play once, or choose the type manually."); }
+            ch |= ImGui::Checkbox("Remind me below 24 MHz (generic dongle)##br_warn", &st.warnLowBand);
             ch |= ImGui::Checkbox("Switch automatically, don't ask##br_auto", &st.autoSwitchDS);
-            ImGui::LeftLabel("Branch");
+            ImGui::LeftLabel("Branch (generic)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             int b = st.dsBranch - 1;
             if (ImGui::Combo("##br_branch", &b, "I branch\0" "Q branch (RTL-SDR Blog V3)\0")) { st.dsBranch = b + 1; ch = true; }
-            ImGui::TextWrapped(rtl ? "RTL-SDR is the selected source." : "RTL-SDR is not the selected source: no switching.");
         }
 
         if (ImGui::CollapsingHeader("Repeat and history##br_h3")) {
@@ -441,6 +468,9 @@ private:
             if (ask == ASK_ENABLE) {
                 ImGui::TextWrapped("The range starts below 24 MHz. The RTL-SDR tuner cannot receive there, Direct Sampling must be ON. Switch it on now?");
             }
+            else if (ask == ASK_V4) {
+                ImGui::TextWrapped("Direct Sampling is ON, but your RTL-SDR Blog V4 has a built-in upconverter and Direct Sampling bypasses it. Switch it off now?");
+            }
             else if (ask == ASK_DISABLE) {
                 ImGui::TextWrapped("The range is above 24 MHz, but Direct Sampling is ON. Switch it off now?");
             }
@@ -450,7 +480,7 @@ private:
             ImGui::PopTextWrapPos();
             if (ImGui::Button("Yes##br_yes")) {
                 if (ask == ASK_ENABLE) { rtlSetDS(st.dsBranch); }
-                else if (ask == ASK_DISABLE) { rtlSetDS(0); }
+                else if (ask == ASK_DISABLE || ask == ASK_V4) { rtlSetDS(0); }
                 else { perStepDS = true; }
                 ask = ASK_NONE;
                 ImGui::CloseCurrentPopup();
@@ -784,10 +814,10 @@ private:
         config.acquire();
         if (!config.conf.contains("presets") || !config.conf["presets"].is_object() || config.conf["presets"].empty()) {
             Settings a, b, c;
-            a.startFreq = 200000.0; a.stopFreq = 20000000.0; a.resId = 2; a.minSepHz = 5000.0;
+            a.startFreq = 500000.0; a.stopFreq = 20000000.0; a.resId = 2; a.minSepHz = 5000.0;
             b.startFreq = 530000.0; b.stopFreq = 1700000.0; b.resId = 1; b.minSepHz = 9000.0;
             c.startFreq = 5900000.0; c.stopFreq = 12100000.0; c.resId = 2; c.minSepHz = 5000.0;
-            config.conf["presets"]["1 HF 0.2-20 MHz"] = a.toJson();
+            config.conf["presets"]["1 HF 0.5-20 MHz"] = a.toJson();
             config.conf["presets"]["2 Medium wave"] = b.toJson();
             config.conf["presets"]["3 Shortwave 5.9-12.1 MHz"] = c.toJson();
         }
@@ -881,7 +911,7 @@ private:
     }
 
     // ------------------------------------------------------------- control
-    enum Ask { ASK_NONE, ASK_ENABLE, ASK_DISABLE, ASK_MIXED };
+    enum Ask { ASK_NONE, ASK_ENABLE, ASK_DISABLE, ASK_MIXED, ASK_V4 };
 
     // Called by the button: checks Direct Sampling first and may open the Yes/No popup
     void requestStart() {
@@ -890,7 +920,15 @@ private:
             setStatus("Stop frequency must be above start frequency");
             return;
         }
-        if (rtlSelected() && (st.warnLowBand || st.autoSwitchDS)) {
+        const bool rtl = rtlSelected();
+        const int kind = rtl ? dongleKind() : 0;
+        if (rtl && kind == 2) {
+            if (rtlGetDS() != 0) {
+                if (st.autoSwitchDS) { rtlSetDS(0); }
+                else { ask = ASK_V4; openAsk = true; return; }
+            }
+        }
+        else if (rtl && kind == 1 && (st.warnLowBand || st.autoSwitchDS)) {
             const int ds = rtlGetDS();
             const bool anyLow = st.startFreq < LOW_BAND_LIMIT;
             const bool allLow = st.stopFreq <= LOW_BAND_LIMIT;
@@ -975,6 +1013,7 @@ private:
 
         const Settings S = st; // snapshot
         const bool rtl = rtlSelected();
+        const int kind = rtl ? dongleKind() : 0;
         const int origDS = rtl ? rtlGetDS() : 0;
         const double origCenter = gui::waterfall.getCenterFrequency();
         const double f0 = S.startFreq;
@@ -1014,7 +1053,7 @@ private:
             snprintf(msg, sizeof(msg), "Sweeping %.3f MHz (step %d/%d)", c / 1e6, (int)s + 1, (int)centers.size());
             setStatus(msg);
 
-            if (perStepDS && rtl) {
+            if (perStepDS && rtl && kind == 1) {
                 const int want = (c < LOW_BAND_LIMIT) ? S.dsBranch : 0;
                 if (rtlGetDS() != want) { rtlSetDS(want); }
             }
