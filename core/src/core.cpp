@@ -293,7 +293,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     // [FEATURE] Debug log file (switch in Display menu). Started as early as possible so a hang during start-up is recorded.
     if (core::configManager.conf.contains("debugLog") && core::configManager.conf["debugLog"].is_boolean() && (bool)core::configManager.conf["debugLog"]) {
-        flog::setLogFile(root + "/sdrpp_debug.log");
+        flog::setLogFile(flog::logDirectory(root) + "/sdrpp_debug.log");
         flog::info("Debug log enabled");
     }
 

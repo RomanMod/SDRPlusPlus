@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include <stdint.h>
+#include <string>
 
 namespace backend {
     struct DevVIDPID {
@@ -15,4 +16,9 @@ namespace backend {
     extern const std::vector<DevVIDPID> RTL_SDR_VIDPIDS;
 
     int getDeviceFD(int& vid, int& pid, const std::vector<DevVIDPID>& allowedVidPids);
+
+    // [FEATURE] System clipboard and the share sheet, done with JNI only (no Java/Kotlin changes). All return false on failure.
+    bool setClipboardText(const char* text);
+    bool getClipboardText(std::string& out);
+    bool shareText(const std::string& title, const std::string& text);
 }

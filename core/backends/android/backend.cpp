@@ -28,8 +28,11 @@ namespace backend {
     bool initialized = false;
     bool pauseRendering = false;
     bool exited = false;
+    std::string clipboardCache; // [FEATURE] text returned to ImGui by the clipboard hook
 
     // Forward declaration
+    bool setClipboardText(const char* text);
+    bool getClipboardText(std::string& out);
     int ShowSoftKeyboardInput();
     int PollUnicodeChars();
 
@@ -138,6 +141,17 @@ namespace backend {
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         (void)io;
+
+        // [FEATURE] Copy / paste through the real Android clipboard (it used to stay inside the app)
+        io.SetClipboardTextFn = [](void*, const char* text) {
+            clipboardCache = (text != NULL) ? text : "";
+            backend::setClipboardText(clipboardCache.c_str());
+        };
+        io.GetClipboardTextFn = [](void*) -> const char* {
+            std::string t;
+            if (backend::getClipboardText(t)) { clipboardCache = t; }
+            return clipboardCache.c_str();
+        };
 
         // Disable loading/saving of .ini file from disk.
         // FIXME: Consider using LoadIniSettingsFromMemory() / SaveIniSettingsToMemory() to save in appropriate location for Android.
@@ -366,6 +380,155 @@ namespace backend {
             return -5;
 
         return 0;
+    }
+
+    // [FEATURE] ---- JNI helpers: clipboard and share sheet ----
+    namespace {
+        struct JniScope {
+            JavaVM* vm = NULL;
+            JNIEnv* env = NULL;
+            bool attached = false;
+            JniScope() {
+                vm = app->activity->vm;
+                if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_OK) { return; } // this thread is already attached: leave it so
+                if (vm->AttachCurrentThread(&env, NULL) == JNI_OK) { attached = true; }
+                else { env = NULL; }
+            }
+            ~JniScope() {
+                if (attached) { vm->DetachCurrentThread(); }
+            }
+        };
+
+        bool jniOk(JNIEnv* env) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                return false;
+            }
+            return true;
+        }
+
+        // NewStringUTF wants valid (modified) UTF-8: keep ASCII and valid 2/3-byte sequences, replace everything else
+        std::string jniSafe(const std::string& s, size_t maxLen) {
+            std::string r;
+            const size_t start = (s.size() > maxLen) ? (s.size() - maxLen) : 0;
+            for (size_t i = start; i < s.size(); i++) {
+                const unsigned char c = (unsigned char)s[i];
+                if (c == 9 || c == 10 || (c >= 32 && c < 127)) { r += (char)c; }
+                else if (c >= 0xC2 && c <= 0xDF && i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) {
+                    r += (char)c;
+                    r += s[++i];
+                }
+                else if (c >= 0xE0 && c <= 0xEF && i + 2 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80 && ((unsigned char)s[i + 2] & 0xC0) == 0x80) {
+                    r += (char)c;
+                    r += s[++i];
+                    r += s[++i];
+                }
+                else { r += '?'; }
+            }
+            return r;
+        }
+
+        // ClipboardManager of the activity (local reference), NULL on failure
+        jobject getClipboardManager(JNIEnv* env) {
+            jobject activity = app->activity->clazz;
+            jclass ctxCls = env->FindClass("android/content/Context");
+            if (ctxCls == NULL || !jniOk(env)) { return NULL; }
+            jfieldID fid = env->GetStaticFieldID(ctxCls, "CLIPBOARD_SERVICE", "Ljava/lang/String;");
+            if (fid == NULL || !jniOk(env)) { return NULL; }
+            jobject svcName = env->GetStaticObjectField(ctxCls, fid);
+            jclass actCls = env->GetObjectClass(activity);
+            jmethodID getSS = env->GetMethodID(actCls, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+            if (getSS == NULL || !jniOk(env)) { return NULL; }
+            jobject cm = env->CallObjectMethod(activity, getSS, svcName);
+            if (!jniOk(env)) { return NULL; }
+            return cm;
+        }
+    }
+
+    bool setClipboardText(const char* text) {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return false; }
+        jobject cm = getClipboardManager(env);
+        if (cm == NULL) { return false; }
+        jclass clipCls = env->FindClass("android/content/ClipData");
+        if (clipCls == NULL || !jniOk(env)) { return false; }
+        jmethodID newPlain = env->GetStaticMethodID(clipCls, "newPlainText", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;");
+        if (newPlain == NULL || !jniOk(env)) { return false; }
+        const std::string safe = jniSafe(text != NULL ? text : "", 400000);
+        jstring label = env->NewStringUTF("SDR++");
+        jstring jtext = env->NewStringUTF(safe.c_str());
+        jobject clip = env->CallStaticObjectMethod(clipCls, newPlain, label, jtext);
+        if (clip == NULL || !jniOk(env)) { return false; }
+        jclass cmCls = env->GetObjectClass(cm);
+        jmethodID setPrimary = env->GetMethodID(cmCls, "setPrimaryClip", "(Landroid/content/ClipData;)V");
+        if (setPrimary == NULL || !jniOk(env)) { return false; }
+        env->CallVoidMethod(cm, setPrimary, clip);
+        return jniOk(env);
+    }
+
+    bool getClipboardText(std::string& out) {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return false; }
+        jobject cm = getClipboardManager(env);
+        if (cm == NULL) { return false; }
+        jclass cmCls = env->GetObjectClass(cm);
+        jmethodID getClip = env->GetMethodID(cmCls, "getPrimaryClip", "()Landroid/content/ClipData;");
+        if (getClip == NULL || !jniOk(env)) { return false; }
+        jobject clip = env->CallObjectMethod(cm, getClip);
+        if (clip == NULL || !jniOk(env)) { return false; }
+        jclass clipCls = env->GetObjectClass(clip);
+        jmethodID getCount = env->GetMethodID(clipCls, "getItemCount", "()I");
+        jmethodID getItem = env->GetMethodID(clipCls, "getItemAt", "(I)Landroid/content/ClipData$Item;");
+        if (getCount == NULL || getItem == NULL || !jniOk(env)) { return false; }
+        if (env->CallIntMethod(clip, getCount) < 1) { return false; }
+        jobject item = env->CallObjectMethod(clip, getItem, 0);
+        if (item == NULL || !jniOk(env)) { return false; }
+        jclass itemCls = env->GetObjectClass(item);
+        jmethodID coerce = env->GetMethodID(itemCls, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;");
+        if (coerce == NULL || !jniOk(env)) { return false; }
+        jobject cs = env->CallObjectMethod(item, coerce, app->activity->clazz);
+        if (cs == NULL || !jniOk(env)) { return false; }
+        jclass csCls = env->FindClass("java/lang/CharSequence");
+        jmethodID toStr = env->GetMethodID(csCls, "toString", "()Ljava/lang/String;");
+        if (toStr == NULL || !jniOk(env)) { return false; }
+        jstring js2 = (jstring)env->CallObjectMethod(cs, toStr);
+        if (js2 == NULL || !jniOk(env)) { return false; }
+        const char* chars = env->GetStringUTFChars(js2, NULL);
+        if (chars == NULL) { return false; }
+        out = chars;
+        env->ReleaseStringUTFChars(js2, chars);
+        return true;
+    }
+
+    bool shareText(const std::string& title, const std::string& text) {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return false; }
+        jobject activity = app->activity->clazz;
+        jclass intentCls = env->FindClass("android/content/Intent");
+        if (intentCls == NULL || !jniOk(env)) { return false; }
+        jmethodID ctor = env->GetMethodID(intentCls, "<init>", "(Ljava/lang/String;)V");
+        jmethodID setType = env->GetMethodID(intentCls, "setType", "(Ljava/lang/String;)Landroid/content/Intent;");
+        jmethodID putExtra = env->GetMethodID(intentCls, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+        jmethodID createChooser = env->GetStaticMethodID(intentCls, "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;");
+        if (ctor == NULL || setType == NULL || putExtra == NULL || createChooser == NULL || !jniOk(env)) { return false; }
+        const std::string safeTitle = jniSafe(title, 200);
+        const std::string safeText = jniSafe(text, 100000);
+        jobject intent = env->NewObject(intentCls, ctor, env->NewStringUTF("android.intent.action.SEND"));
+        if (intent == NULL || !jniOk(env)) { return false; }
+        env->CallObjectMethod(intent, setType, env->NewStringUTF("text/plain"));
+        env->CallObjectMethod(intent, putExtra, env->NewStringUTF("android.intent.extra.SUBJECT"), env->NewStringUTF(safeTitle.c_str()));
+        env->CallObjectMethod(intent, putExtra, env->NewStringUTF("android.intent.extra.TEXT"), env->NewStringUTF(safeText.c_str()));
+        if (!jniOk(env)) { return false; }
+        jobject chooser = env->CallStaticObjectMethod(intentCls, createChooser, intent, env->NewStringUTF(safeTitle.c_str()));
+        if (chooser == NULL || !jniOk(env)) { return false; }
+        jclass actCls = env->GetObjectClass(activity);
+        jmethodID startActivity = env->GetMethodID(actCls, "startActivity", "(Landroid/content/Intent;)V");
+        if (startActivity == NULL || !jniOk(env)) { return false; }
+        env->CallVoidMethod(activity, startActivity, chooser);
+        return jniOk(env);
     }
 
     std::string getAppFilesDir() {

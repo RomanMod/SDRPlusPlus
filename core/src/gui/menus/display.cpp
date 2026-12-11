@@ -10,6 +10,11 @@
 #include <utils/optionlist.h>
 #include <algorithm>
 #include <utils/flog.h>
+#include <fstream>
+#include <sstream>
+#ifdef __ANDROID__
+#include <android_backend.h>
+#endif
 
 namespace displaymenu {
     bool showWaterfall;
@@ -254,14 +259,23 @@ namespace displaymenu {
 
         // [FEATURE] Debug log (testing only, it slows the app down a little)
         if (ImGui::Checkbox("Debug log to file (testing only)##_sdrpp", &debugLog)) {
-            flog::setLogFile(debugLog ? ((std::string)core::args["root"] + "/sdrpp_debug.log") : std::string(""));
+            flog::setLogFile(debugLog ? (flog::logDirectory((std::string)core::args["root"]) + "/sdrpp_debug.log") : std::string(""));
             if (debugLog) { flog::info("Debug log enabled"); }
             core::configManager.acquire();
             core::configManager.conf["debugLog"] = debugLog;
             core::configManager.release(true);
         }
         if (debugLog) {
-            ImGui::TextWrapped("Log file: %s/sdrpp_debug.log (the previous run is kept as .old)", ((std::string)core::args["root"]).c_str());
+            const std::string lp = flog::logFilePath();
+            ImGui::TextWrapped("Log file: %s (the previous run is kept as .old)", lp.empty() ? "(could not be created)" : lp.c_str());
+#ifdef __ANDROID__
+            if (!lp.empty() && ImGui::Button("Share the log##_sdrpp_sharelog", ImVec2(menuWidth, 0))) {
+                std::ifstream f(lp, std::ios::binary);
+                std::stringstream ss;
+                ss << f.rdbuf();
+                if (!backend::shareText("SDR++ debug log", ss.str())) { ImGui::SetClipboardText(ss.str().c_str()); }
+            }
+#endif
         }
 
         ImGui::LeftLabel("High-DPI Scaling");

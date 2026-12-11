@@ -1,5 +1,9 @@
 #include "flog.h"
 #include <cstdio>
+#include <cerrno>
+#ifdef __ANDROID__
+#include <sys/stat.h>
+#endif
 #include <cstdlib>
 #include <string>
 #include <mutex>
@@ -25,6 +29,7 @@
 namespace flog {
     std::mutex outMtx;
     static FILE* logFile = NULL; // [FEATURE]
+    static std::string logPath;
 
     void setLogFile(const std::string& path) {
         std::lock_guard<std::mutex> lck(outMtx);
@@ -32,11 +37,39 @@ namespace flog {
             fclose(logFile);
             logFile = NULL;
         }
+        logPath = "";
         if (path.empty()) { return; }
         const std::string old = path + ".old";
         remove(old.c_str());
         rename(path.c_str(), old.c_str());
         logFile = fopen(path.c_str(), "w");
+        if (logFile != NULL) { logPath = path; }
+    }
+
+    std::string logFilePath() {
+        std::lock_guard<std::mutex> lck(outMtx);
+        return logPath;
+    }
+
+    std::string logDirectory(const std::string& root) {
+#ifdef __ANDROID__
+        // The app folder (/data/user/0/...) is invisible to the user. The storage permission is requested at start-up,
+        // so <Documents>/SDRPP is normally writable and visible in any file manager.
+        const std::string docs = "/storage/emulated/0/Documents/SDRPP";
+        FILE* probe = NULL;
+        if (mkdir("/storage/emulated/0/Documents", 0777) == 0 || errno == EEXIST) {
+            if (mkdir(docs.c_str(), 0777) == 0 || errno == EEXIST) {
+                const std::string p = docs + "/.probe";
+                probe = fopen(p.c_str(), "w");
+                if (probe != NULL) {
+                    fclose(probe);
+                    remove(p.c_str());
+                    return docs;
+                }
+            }
+        }
+#endif
+        return root;
     }
 
     bool logFileEnabled() {

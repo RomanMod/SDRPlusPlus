@@ -19,6 +19,8 @@ namespace flog {
     // Every line is flushed immediately, so the last line shows where a hang happened.
     void setLogFile(const std::string& path);
     bool logFileEnabled();
+    std::string logFilePath();                       // [FEATURE] path of the current log file ("" = off)
+    std::string logDirectory(const std::string& root); // [FEATURE] Android: <Documents>/SDRPP when writable (visible in the Files app), else root
 
     // Conversion functions
     std::string __toString__(bool value);

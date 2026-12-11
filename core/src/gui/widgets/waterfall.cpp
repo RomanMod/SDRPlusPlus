@@ -408,6 +408,53 @@ namespace ImGui {
                     i++;
                 }
             }
+
+            // 1b. Hysteresis: a peak that was seen within the last 1.5 s stays labeled even if one FFT line misses it.
+            // Weak peaks sit near the detection threshold and used to blink on and off.
+            {
+                const auto nowT = std::chrono::steady_clock::now();
+                const double pxHz0 = viewBandwidth / (double)n;
+                const double tolHz = std::max<double>(3.0 * pxHz0, 400.0);
+                for (PeakCand& pc : peakCands) {
+                    pc.freq = lowerFreq + (((double)pc.px + 0.5) * pxHz0);
+                    bool found = false;
+                    for (StickyPeak& sp : peakSticky) {
+                        if (fabs(sp.freq - pc.freq) <= tolHz) {
+                            sp.freq = pc.freq;
+                            sp.level = pc.level;
+                            sp.last = nowT;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found && peakSticky.size() < 64) {
+                        StickyPeak sp;
+                        sp.freq = pc.freq;
+                        sp.level = pc.level;
+                        sp.last = nowT;
+                        peakSticky.push_back(sp);
+                    }
+                }
+                const auto maxAge = std::chrono::milliseconds(1500);
+                peakSticky.erase(std::remove_if(peakSticky.begin(), peakSticky.end(), [&](const StickyPeak& sp) { return nowT - sp.last >= maxAge; }), peakSticky.end());
+                const int fresh = (int)peakCands.size();
+                for (const StickyPeak& sp : peakSticky) {
+                    if (sp.last == nowT || (int)peakCands.size() >= kMaxPeakCands) { continue; }
+                    const int px = (int)lrint(((sp.freq - lowerFreq) / pxHz0) - 0.5);
+                    if (px < 1 || px >= n - 1) { continue; }
+                    bool dup = false;
+                    for (int q = 0; q < fresh; q++) {
+                        if (abs(peakCands[(size_t)q].px - px) <= 2) { dup = true; break; }
+                    }
+                    if (dup) { continue; }
+                    PeakCand pc;
+                    pc.px = px;
+                    pc.level = sp.level;
+                    pc.sticky = true;
+                    pc.freq = sp.freq;
+                    peakCands.push_back(pc);
+                }
+            }
             if (peakCands.empty()) { return; }
 
             // 2. Strongest first, so a higher peak always wins over a lower neighbor
@@ -446,7 +493,11 @@ namespace ImGui {
             // 4. Exact frequency / level of the peak
             double freq = lowerFreq + (((double)pc.px + 0.5) * pxHz);
             float level = pc.level;
-            if (rawLine != NULL) {
+            if (pc.sticky) {
+                freq = pc.freq;
+                level = pc.level;
+            }
+            else if (rawLine != NULL) {
                 const double lo = binStart + ((double)pc.px * binsPerPx);
                 const double hi = lo + binsPerPx;
                 long kA = (long)ceil(lo);

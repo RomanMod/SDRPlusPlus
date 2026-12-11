@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdint>
 #include <array>
+#include <chrono>
 #include <mutex>
 #include <gui/widgets/bandplan.h>
 #include <imgui/imgui.h>
@@ -358,7 +359,15 @@ namespace ImGui {
         struct PeakCand {
             int px;
             float level;
+            bool sticky = false; // not seen in the latest FFT line, kept for a moment so labels do not flicker
+            double freq = 0.0;
         };
+        struct StickyPeak {
+            double freq;
+            float level;
+            std::chrono::steady_clock::time_point last;
+        };
+        std::vector<StickyPeak> peakSticky;
         static constexpr int kMaxPeakCands = 256;
         static constexpr int kMaxPeakLabels = 8;
         std::vector<float> normProfile;

@@ -14,6 +14,9 @@
 #include <gui/dialogs/dialog_box.h>
 #include <fstream>
 #include <filesystem>
+#ifdef __ANDROID__
+#include <android_backend.h>
+#endif
 #include <cctype>
 #include <cstring>
 #include <cstdio>
@@ -799,7 +802,30 @@ private:
     std::string ioMsg;
     std::vector<std::string> importFiles;
 
-    static std::string ioDir() { return (std::string)core::args["root"] + "/frequency_manager"; }
+    // The app folder on Android (/data/user/0/...) cannot be opened by the user: use <Documents>/SDRPP/bookmarks when writable
+    static std::string ioDir() {
+        static std::string cached;
+        static bool done = false;
+        if (!done) {
+            done = true;
+            cached = (std::string)core::args["root"] + "/frequency_manager";
+#ifdef __ANDROID__
+            try {
+                const std::string d = "/storage/emulated/0/Documents/SDRPP/bookmarks";
+                std::filesystem::create_directories(d);
+                const std::string probe = d + "/.probe";
+                FILE* f = fopen(probe.c_str(), "w");
+                if (f != NULL) {
+                    fclose(f);
+                    remove(probe.c_str());
+                    cached = d;
+                }
+            }
+            catch (...) {}
+#endif
+        }
+        return cached;
+    }
 
     json buildExport(const std::vector<std::string>& names) {
         json out = json::object();
@@ -884,6 +910,23 @@ private:
             ImGui::SetClipboardText(j.dump(1).c_str());
             ioMsg = "Copied " + std::to_string(j["bookmarks"].size()) + " bookmark(s) to the clipboard";
         }
+#ifdef __ANDROID__
+        ImGui::SameLine();
+        if (ImGui::Button(("Share##_freq_mgr_shr_" + name).c_str(), ImVec2(half, 0))) {
+            json j = buildExport(selectedNames);
+            ioMsg = backend::shareText("SDR++ bookmarks", j.dump(1)) ? "Choose where to send the bookmarks" : "Sharing failed";
+        }
+        if (ImGui::Button(("Paste text##_freq_mgr_pst_" + name).c_str(), ImVec2(half, 0))) {
+            const char* txt = ImGui::GetClipboardText();
+            try {
+                json j = json::parse(txt != NULL ? txt : "");
+                ioMsg = importFromJson(j);
+            }
+            catch (...) {
+                ioMsg = "The clipboard does not contain bookmark data";
+            }
+        }
+#else
         ImGui::SameLine();
         if (ImGui::Button(("Paste text##_freq_mgr_pst_" + name).c_str(), ImVec2(half, 0))) {
             const char* txt = ImGui::GetClipboardText();
@@ -895,6 +938,7 @@ private:
                 ioMsg = "The clipboard does not contain bookmark data";
             }
         }
+#endif
 
         if (ImGui::BeginPopup(("Import bookmarks##_freq_mgr_imp_pop_" + name).c_str())) {
             if (importFiles.empty()) {
