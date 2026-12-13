@@ -212,6 +212,8 @@ struct Settings {
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
     int settleMs = 400;
+    bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
+    float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
     int passes = 1; // sweeps in alternating directions (up, down, up...); the results of the passes are combined
     bool verify = true; // re-measure every candidate at two tuning offsets (drops spurs / mis-placed peaks, refines the frequency)
     int dwellMs = 500;
@@ -233,7 +235,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -250,13 +252,14 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
         dsBranch = std::clamp<int>(dsBranch, 1, 2);
         dongle = std::clamp<int>(dongle, 0, 2);
         passes = std::clamp<int>(passes, 1, 5);
+        rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
         gainDb = std::clamp<float>(gainDb, 0.0f, 60.0f);
         settleMs = std::clamp<int>(settleMs, 50, 5000);
         dwellMs = std::clamp<int>(dwellMs, 100, 10000);
@@ -277,6 +280,7 @@ public:
         if (config.conf.contains("current")) { st.fromJson(config.conf["current"]); }
         config.release();
         loadHistory();
+        loadRfi();
         refreshPresetNames();
         {
             config.acquire();
@@ -308,6 +312,105 @@ private:
     static int resHz(int id) {
         static const int table[] = { 250, 500, 1000, 2500, 5000 };
         return table[std::clamp<int>(id, 0, 4)];
+    }
+
+    // ----------------------------------------------- interference snapshot
+    // The phone itself radiates narrow lines (switching supplies, the screen, USB). A sweep recorded WITHOUT the antenna
+    // shows only those lines; later sweeps then ignore candidates that match them and are not clearly stronger.
+    struct RfiLine {
+        double freq;
+        float level;
+    };
+    struct RfiSnap {
+        int64_t t = 0;
+        double f0 = 0.0, f1 = 0.0;
+        float gain = -1.0f;
+        std::vector<RfiLine> lines;
+    };
+    RfiSnap rfi;
+    std::mutex rfiMtx;
+    bool rfiRecord = false;  // the next sweep records the snapshot instead of a normal result
+    bool rfiMerge = false;
+    bool confirmRfi = false;
+    int rfiDropped = 0;
+
+    void loadRfi() {
+        config.acquire();
+        try {
+            if (config.conf.contains("rfi") && config.conf["rfi"].is_object()) {
+                const json& j = config.conf["rfi"];
+                RfiSnap n;
+                n.t = j["t"].get<int64_t>();
+                n.f0 = j["f0"].get<double>();
+                n.f1 = j["f1"].get<double>();
+                n.gain = j["g"].get<float>();
+                for (const json& l : j["l"]) {
+                    RfiLine rl;
+                    rl.freq = l[0].get<double>();
+                    rl.level = l[1].get<float>();
+                    n.lines.push_back(rl);
+                }
+                std::lock_guard<std::mutex> lck(rfiMtx);
+                rfi = n;
+            }
+        }
+        catch (...) {}
+        config.release();
+    }
+
+    void saveRfi() {
+        json j;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            j["t"] = rfi.t;
+            j["f0"] = rfi.f0;
+            j["f1"] = rfi.f1;
+            j["g"] = rfi.gain;
+            json arr = json::array();
+            for (const RfiLine& l : rfi.lines) { arr.push_back(json::array({ l.freq, l.level })); }
+            j["l"] = arr;
+        }
+        config.acquire();
+        config.conf["rfi"] = j;
+        config.release(true);
+    }
+
+    void startRfiRecording(bool merge) {
+        rfiRecord = true;
+        rfiMerge = merge;
+        beginSweep();
+    }
+
+    // Removes the candidates that are explained by the recorded interference (not stronger than snapshot + margin).
+    // Levels are compared after correcting for a different tuner gain.
+    std::vector<Peak> applyRfi(const std::vector<Peak>& in, const Settings& S, double cellHz, float curGain, int& dropped) {
+        dropped = 0;
+        if (!S.rfiIgnore) { return in; }
+        RfiSnap snap;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            snap = rfi;
+        }
+        if (snap.lines.empty()) { return in; }
+        const double tol = std::max<double>(1500.0, 2.0 * cellHz);
+        const float gdelta = (snap.gain >= 0.0f && curGain >= 0.0f) ? (curGain - snap.gain) : 0.0f;
+        std::vector<Peak> out;
+        for (const Peak& p : in) {
+            bool hit = false;
+            if (p.freq >= snap.f0 - tol && p.freq <= snap.f1 + tol) {
+                for (const RfiLine& l : snap.lines) {
+                    if (fabs(l.freq - p.freq) <= tol && p.level <= l.level + gdelta + S.rfiMarginDb) { hit = true; break; }
+                }
+            }
+            if (hit) {
+                dropped++;
+                dbg("  interference: %.4f MHz %.1f dB ignored (matches the snapshot)", p.freq / 1e6, p.level);
+            }
+            else {
+                out.push_back(p);
+            }
+        }
+        return out;
     }
 
     // Rough duration of one run, from the current sample rate (0 if unknown)
@@ -583,6 +686,45 @@ private:
                 ch |= ImGui::Checkbox("Remind me below 24 MHz##br_warn", &st.warnLowBand);
                 ch |= ImGui::Checkbox("Switch automatically, don't ask##br_auto", &st.autoSwitchDS);
             }
+        }
+
+        if (ImGui::CollapsingHeader("Interference of the phone##br_hi")) {
+            ImGui::TextWrapped("The phone radiates its own lines. Record them once WITHOUT the antenna (the dongle stays plugged in). Later sweeps ignore signals that match them and are not clearly stronger.");
+            RfiSnap snap;
+            {
+                std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                snap = _this->rfi;
+            }
+            if (snap.lines.empty()) { ImGui::TextUnformatted("Snapshot: none"); }
+            else {
+                ImGui::TextWrapped("Snapshot: %d lines, %.3f-%.3f MHz, gain %.1f dB, %s", (int)snap.lines.size(), snap.f0 / 1e6, snap.f1 / 1e6, snap.gain, fmtTime(snap.t, "%Y-%m-%d %H:%M").c_str());
+            }
+            ch |= ImGui::Checkbox("Ignore the recorded interference in sweeps##br_rfi", &st.rfiIgnore);
+            ImGui::LeftLabel("Margin (dB)");
+            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+            ch |= ImGui::SliderFloat("##br_rfim", &st.rfiMarginDb, 0.0f, 20.0f, "%.0f");
+            static bool merge = false;
+            ImGui::Checkbox("Add to the existing snapshot (merge)##br_rfimerge", &merge);
+            if (!_this->confirmRfi) {
+                if (ImGui::Button("Record snapshot (antenna disconnected)##br_rfirec", ImVec2(w, 0))) { _this->confirmRfi = true; }
+            }
+            else {
+                ImGui::TextColored(colNew(), "Is the antenna disconnected? Use the same range, gain and phone state as for the real sweeps (Radio on or off).");
+                if (ImGui::Button("Yes, record now##br_rfiyes", ImVec2(w * 0.48f, 0))) {
+                    _this->confirmRfi = false;
+                    _this->startRfiRecording(merge);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel##br_rfino", ImVec2(w * 0.48f, 0))) { _this->confirmRfi = false; }
+            }
+            if (!snap.lines.empty() && ImGui::Button("Delete the snapshot##br_rfidel", ImVec2(w, 0))) {
+                {
+                    std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                    _this->rfi = RfiSnap();
+                }
+                _this->saveRfi();
+            }
+            ImGui::TextWrapped("Tip: set Passes to 2-3 before recording, the lines of the passes are merged (the strongest value is kept).");
         }
 
         if (ImGui::CollapsingHeader("Gain (RTL-SDR)##br_hg")) {
@@ -1943,7 +2085,7 @@ private:
 
     // One sweep, or sweeps every N minutes until Stop
     void sweepLoop() {
-        const bool repeat = (st.repeatMin > 0);
+        const bool repeat = (st.repeatMin > 0) && !rfiRecord;
         const int period = st.repeatMin;
         do {
             sweepOnce();
@@ -1972,7 +2114,11 @@ private:
             return;
         }
 
-        const Settings S = st; // snapshot
+        const bool recordRfi = rfiRecord;
+        const bool mergeRfi = rfiMerge;
+        rfiRecord = false;
+        Settings S = st; // snapshot
+        if (recordRfi) { S.verify = false; }
         const bool rtl = rtlSelected();
         const int kind = rtl ? dongleKind() : 0;
         const int origDS = rtl ? rtlGetDS() : 0;
@@ -2120,13 +2266,61 @@ private:
         }
 
         // Several passes: 2 passes keep the lower value, 3 or more the median. A signal has to be there in most passes.
-        const std::vector<float> level = combinePasses(passLevels, nCells);
+        const std::vector<float> level = combinePasses(passLevels, nCells, recordRfi);
         updatePlot(level);
+
+        // Recording the interference snapshot: store the lines, give the receiver back and stop here
+        if (recordRfi) {
+            const double tolRfi = std::max<double>(1500.0, 2.0 * cellHz);
+            std::vector<Peak> lines = findPeaks(level, f0, cellHz, 400, std::max<double>(2000.0, 2.0 * cellHz), S.minSnrDb);
+            const float gNow = rtl ? rtlGetGain() : -1.0f;
+            {
+                std::lock_guard<std::mutex> lck(rfiMtx);
+                RfiSnap n;
+                if (mergeRfi && !rfi.lines.empty()) {
+                    n = rfi;
+                    n.f0 = std::min<double>(n.f0, f0);
+                    n.f1 = std::max<double>(n.f1, f1);
+                }
+                else {
+                    n.f0 = f0;
+                    n.f1 = f1;
+                    n.gain = gNow;
+                }
+                n.t = (int64_t)time(NULL);
+                for (const Peak& p : lines) {
+                    bool found = false;
+                    for (RfiLine& l : n.lines) {
+                        if (fabs(l.freq - p.freq) <= tolRfi) { l.level = std::max<float>(l.level, p.level); found = true; break; }
+                    }
+                    if (!found && n.lines.size() < 600) {
+                        RfiLine rl;
+                        rl.freq = p.freq;
+                        rl.level = p.level;
+                        n.lines.push_back(rl);
+                    }
+                }
+                rfi = n;
+            }
+            saveRfi();
+            if (perStepDS && rtl && rtlGetDS() != origDS) { rtlSetDS(origDS); }
+            tuneTo(origCenter);
+            char m[160];
+            snprintf(m, sizeof(m), "%s: %d interference lines recorded in %.3f-%.3f MHz. Connect the antenna and sweep as usual.", stopReq ? "Snapshot stopped" : "Snapshot saved", (int)lines.size(), f0 / 1e6, f1 / 1e6);
+            setStatus(m);
+            dbg("%s", m);
+            progress = 1.0f;
+            return;
+        }
 
         // Rank (keep up to 50 for the history, show topN)
         std::vector<Peak> all = findPeaks(level, f0, cellHz, S.verify ? std::max<int>(2 * S.topN, 20) : 50, S.minSepHz, S.minSnrDb);
         dbg("CANDIDATES from the stitched spectrum: %d", (int)all.size());
         for (size_t i = 0; i < all.size() && i < 20; i++) { dbg("  cand %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, all[i].freq / 1e6, all[i].level, all[i].snr); }
+        // Lines of the phone itself (snapshot recorded without the antenna) are not signals
+        rfiDropped = 0;
+        all = applyRfi(all, S, cellHz, rtl ? rtlGetGain() : -1.0f, rfiDropped);
+        if (rfiDropped > 0) { dbg("RFI: %d candidates ignored", rfiDropped); }
         if (S.verify && !stopReq && !all.empty()) {
             all = verifyPeaks(all, BW, S, rtl, kind);
         }
@@ -2156,7 +2350,7 @@ private:
             addRun(r);
         }
 
-        char msg[160];
+        char msg[320];
         if (stopReq) {
             snprintf(msg, sizeof(msg), "Stopped. %d signals found in the scanned part (not saved to history).", (int)shown.size());
         }
@@ -2166,13 +2360,18 @@ private:
         else {
             snprintf(msg, sizeof(msg), "Done: %d signals in %.3f-%.3f MHz.", (int)shown.size(), f0 / 1e6, f1 / 1e6);
         }
+        if (rfiDropped > 0) {
+            char extra[160];
+            snprintf(extra, sizeof(extra), " %d local interference line(s) ignored.", rfiDropped);
+            strncat(msg, extra, sizeof(msg) - strlen(msg) - 1);
+        }
         setStatus(msg);
         dbg("%s", msg);
         for (size_t i = 0; i < shown.size(); i++) { dbg("  result %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, shown[i].freq / 1e6, shown[i].level, shown[i].snr); }
         progress = 1.0f;
     }
 
-    static std::vector<float> combinePasses(const std::vector<std::vector<float>>& pl, int n) {
+    static std::vector<float> combinePasses(const std::vector<std::vector<float>>& pl, int n, bool useMax = false) {
         if (pl.empty()) { return std::vector<float>((size_t)n, -1000.0f); }
         if (pl.size() == 1) { return pl[0]; }
         std::vector<float> out((size_t)n, -1000.0f);
@@ -2184,7 +2383,8 @@ private:
             }
             if (v.empty()) { continue; }
             std::sort(v.begin(), v.end());
-            out[(size_t)i] = (v.size() <= 2) ? v[0] : v[v.size() / 2];
+            // Interference snapshot: keep the strongest value. Normal sweeps: 2 passes keep the lower one, 3 or more the median.
+            out[(size_t)i] = useMax ? v.back() : ((v.size() <= 2) ? v[0] : v[v.size() / 2]);
         }
         return out;
     }
