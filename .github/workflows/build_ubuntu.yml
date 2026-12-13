@@ -1,0 +1,61 @@
+name: Build Ubuntu (manual)
+
+# Builds the .deb package for a PC with Ubuntu. It never starts by itself: open the Actions tab, choose
+# "Build Ubuntu (manual)", press "Run workflow", pick your Ubuntu release (lsb_release -a shows it).
+on:
+    workflow_dispatch:
+        inputs:
+            ubuntu:
+                description: Ubuntu release (20.04 = focal, 22.04 = jammy, 24.04 = noble)
+                type: choice
+                default: noble
+                options:
+                - noble
+                - jammy
+                - focal
+
+jobs:
+    build_ubuntu:
+        runs-on: ubuntu-latest
+
+        steps:
+        - uses: actions/checkout@v4
+
+        # The version shown in SDR++ -> About changes with every build
+        - name: Stamp version
+          run: |
+            BASE=$(sed -n 's/^#define VERSION_STR "\([0-9.]*\).*/\1/p' core/src/version.h)
+            NEW="$BASE-fork.${{ github.run_number }}"
+            sed -i "s/^#define VERSION_STR \".*\"/#define VERSION_STR \"$NEW\"/" core/src/version.h
+            echo "Building version $NEW"
+
+        - name: Create Docker Image
+          run: cd $GITHUB_WORKSPACE/docker_builds/ubuntu_${{ inputs.ubuntu }} && docker build . --tag sdrpp_build
+
+        - name: Build
+          shell: bash
+          run: |
+            set -o pipefail
+            docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus --env BUILD_NO="-$GITHUB_RUN_NUMBER" sdrpp_build /root/do_build.sh 2>&1 | tee build.log
+
+        # When the build fails, the first compiler errors are shown on the run's Summary page
+        - name: Show build errors in the summary
+          if: failure()
+          shell: bash
+          run: |
+            {
+              echo "### Build errors (first ones)"
+              echo '```'
+              grep -n -E "error:|fatal error|undefined reference|Error [0-9]" -A4 build.log | head -90
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+
+        - name: Recover Deb Archive
+          working-directory: ${{runner.workspace}}
+          run: docker cp build:/root/SDRPlusPlus/sdrpp_debian_amd64.deb ./
+
+        - name: Save Deb Archive
+          uses: actions/upload-artifact@v4
+          with:
+              name: sdrpp_ubuntu_${{ inputs.ubuntu }}_amd64
+              path: ${{runner.workspace}}/sdrpp_debian_amd64.deb

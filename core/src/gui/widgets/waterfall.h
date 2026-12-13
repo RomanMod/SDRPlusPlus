@@ -361,7 +361,18 @@ namespace ImGui {
             float level;
             bool sticky = false; // not seen in the latest FFT line, kept for a moment so labels do not flicker
             double freq = 0.0;
+            int kind = 0;        // 0 = normal, 1 = mirror image of another peak, 2 = moves exactly with the center (DC spike / LO leakage)
         };
+        struct RefPeak {
+            double freq;
+            float level;
+            int kind;
+        };
+        std::vector<RefPeak> refPeaks;       // peaks seen while the center frequency was stable
+        double refCenter = 0.0;
+        bool refValid = false;
+        double lastCenterSeen = 0.0;
+        std::chrono::steady_clock::time_point lastCenterChange;
         struct StickyPeak {
             double freq;
             float level;

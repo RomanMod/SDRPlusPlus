@@ -455,6 +455,53 @@ namespace ImGui {
                     peakCands.push_back(pc);
                 }
             }
+            // 1c. Peaks that are not signals. When the center frequency has just been changed, a real signal stays at the same
+            // frequency, a mirror image (I/Q imbalance of the receiver) moves TWICE as far as the center, and a center-locked
+            // artifact (DC spike, LO leakage) moves exactly with the center. Classified 0.4 s after the last center change.
+            {
+                const auto nowT = std::chrono::steady_clock::now();
+                const double pxHz0 = viewBandwidth / (double)n;
+                const double tolSame = std::max<double>(2.0 * pxHz0, 800.0);
+                const double tolMove = std::max<double>(3.0 * pxHz0, 1500.0);
+                if (fabs(centerFreq - lastCenterSeen) > 50.0) {
+                    lastCenterSeen = centerFreq;
+                    lastCenterChange = nowT;
+                }
+                const long stableMs = (long)std::chrono::duration_cast<std::chrono::milliseconds>(nowT - lastCenterChange).count();
+                const double dc = centerFreq - refCenter;
+                const bool moved = refValid && fabs(dc) >= 3000.0;
+                for (PeakCand& pc : peakCands) {
+                    bool same = false;
+                    int refKind = 0;
+                    for (const RefPeak& rp : refPeaks) {
+                        if (fabs(rp.freq - pc.freq) <= tolSame) { same = true; refKind = rp.kind; break; }
+                    }
+                    if (same) {
+                        pc.kind = moved ? 0 : refKind; // it did not move although the center did: a real signal
+                    }
+                    else if (moved && stableMs >= 400) {
+                        int kind = 0;
+                        for (const RefPeak& rp : refPeaks) {
+                            const double d = pc.freq - rp.freq;
+                            if (fabs(d - (2.0 * dc)) <= tolMove) { kind = 1; break; }
+                            if (fabs(d - dc) <= tolMove) { kind = 2; }
+                        }
+                        pc.kind = kind;
+                    }
+                }
+                if (!refValid || stableMs >= 900) {
+                    refPeaks.clear();
+                    for (const PeakCand& pc : peakCands) {
+                        RefPeak rp;
+                        rp.freq = pc.freq;
+                        rp.level = pc.level;
+                        rp.kind = pc.kind;
+                        refPeaks.push_back(rp);
+                    }
+                    refCenter = centerFreq;
+                    refValid = true;
+                }
+            }
             if (peakCands.empty()) { return; }
 
             // 2. Strongest first, so a higher peak always wins over a lower neighbor
@@ -531,6 +578,8 @@ namespace ImGui {
             // 5. Text
             char fbuf[40], dbuf[24], one[72];
             formatPeakFreq(freq, resHz, fbuf, sizeof(fbuf));
+            if (pc.kind == 1) { strncat(fbuf, " image?", sizeof(fbuf) - strlen(fbuf) - 1); }
+            else if (pc.kind == 2) { strncat(fbuf, " DC/LO?", sizeof(fbuf) - strlen(fbuf) - 1); }
             snprintf(dbuf, sizeof(dbuf), "%.0f dB", level);
             ImVec2 s1, s2(0, 0), box;
             if (twoLine) {
@@ -570,7 +619,8 @@ namespace ImGui {
             const float bottom = yPeak - markerH - 2.0f;
             const float top = std::max<float>(bottom - h, fftAreaMin.y + 2.0f + topReserve);
 
-            const ImU32 markerCol = IM_COL32(255, 235, 120, 255);
+            // Orange: not a signal (mirror image or a spur that follows the center)
+            const ImU32 markerCol = (pc.kind != 0) ? IM_COL32(255, 150, 60, 255) : IM_COL32(255, 235, 120, 255);
             window->DrawList->AddTriangleFilled(ImVec2(xPeak, yPeak - 1.0f),
                                                 ImVec2(xPeak - (markerH * 0.5f), yPeak - 1.0f - markerH),
                                                 ImVec2(xPeak + (markerH * 0.5f), yPeak - 1.0f - markerH), markerCol);
