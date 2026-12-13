@@ -41,11 +41,24 @@ jobs:
             [ -s v4check.txt ] || echo "no librtlsdr files found in the SDR kit image" | tee v4check.txt
             { echo "### librtlsdr / RTL-SDR Blog V4 check"; echo '```'; cat v4check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+        # Downloading the Gradle/Kotlin plugins from Maven sometimes fails for a minute (network). Such a failure is retried
+        # up to 3 times; a real compiler error stops at once.
         - name: Build
           shell: bash
           run: |
             set -o pipefail
-            docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug" 2>&1 | tee build.log
+            for attempt in 1 2 3; do
+              docker rm -f build >/dev/null 2>&1 || true
+              if docker run --name build -v $GITHUB_WORKSPACE:/root/SDRPlusPlus android-sdr-kit /bin/bash -l -c "cd /root/SDRPlusPlus/android && gradle --info assembleDebug" 2>&1 | tee build.log; then
+                exit 0
+              fi
+              if [ "$attempt" -lt 3 ] && grep -q -E "Could not resolve|Could not GET|Could not HEAD|Could not download|Connection reset|Read timed out|Unable to tunnel|Received status code 5|Remote host terminated" build.log && ! grep -q "error:" build.log; then
+                echo "Dependency download failed (attempt $attempt of 3), retrying in 30 s..."
+                sleep 30
+              else
+                exit 1
+              fi
+            done
 
         # When the build fails, the first compiler errors are shown on the run's Summary page (no need to dig through the log)
         - name: Show build errors in the summary
