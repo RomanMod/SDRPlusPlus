@@ -1556,7 +1556,7 @@ private:
         const double cellHz = (double)resHz(S.resId);
         const float minSnr = S.minSnrDb;
         dbg("VERIFY %d candidates (min snr %.1f)", (int)cands.size(), minSnr);
-        for (size_t i = 0; i < cands.size() && out.size() < 30 && !stopReq; i++) {
+        for (size_t i = 0; i < cands.size() && (int)out.size() < std::max<int>(2 * S.topN, 20) && !stopReq; i++) {
             const Peak& cd = cands[i];
             char msg[96];
             snprintf(msg, sizeof(msg), "Verifying %d/%d: %.4f MHz", (int)i + 1, (int)cands.size(), cd.freq / 1e6);
@@ -1582,7 +1582,7 @@ private:
                 }
             }
             if (!ok) { continue; }
-            if (fabs(fs[0] - fs[1]) > std::max<double>(600.0, 0.6 * cellHz) || fabsf(lv[0] - lv[1]) > 4.0f) {
+            if (fabs(fs[0] - fs[1]) > std::max<double>(600.0, 0.6 * cellHz) || fabsf(lv[0] - lv[1]) > 8.0f) {
                 dbg("  %.4f MHz: REJECTED (%.0f Hz / %.1f dB vs %.0f Hz / %.1f dB in the two captures)", cd.freq / 1e6, fs[0], lv[0], fs[1], lv[1]);
                 continue;
             }
@@ -2272,7 +2272,7 @@ private:
         // Recording the interference snapshot: store the lines, give the receiver back and stop here
         if (recordRfi) {
             const double tolRfi = std::max<double>(1500.0, 2.0 * cellHz);
-            std::vector<Peak> lines = findPeaks(level, f0, cellHz, 400, std::max<double>(2000.0, 2.0 * cellHz), S.minSnrDb);
+            std::vector<Peak> lines = findPeaks(level, f0, cellHz, 400, std::max<double>(2000.0, 2.0 * cellHz), std::max<float>(S.minSnrDb, 10.0f));
             const float gNow = rtl ? rtlGetGain() : -1.0f;
             {
                 std::lock_guard<std::mutex> lck(rfiMtx);
@@ -2314,13 +2314,17 @@ private:
         }
 
         // Rank (keep up to 50 for the history, show topN)
-        std::vector<Peak> all = findPeaks(level, f0, cellHz, S.verify ? std::max<int>(2 * S.topN, 20) : 50, S.minSepHz, S.minSnrDb);
+        // Many candidates first. The strongest lines are often interference of the phone or tablet; cutting the list to the
+        // 20 strongest BEFORE the interference filter and the verification could leave nothing real in it.
+        std::vector<Peak> all = findPeaks(level, f0, cellHz, 400, S.minSepHz, S.minSnrDb);
         dbg("CANDIDATES from the stitched spectrum: %d", (int)all.size());
         for (size_t i = 0; i < all.size() && i < 20; i++) { dbg("  cand %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, all[i].freq / 1e6, all[i].level, all[i].snr); }
         // Lines of the phone itself (snapshot recorded without the antenna) are not signals
         rfiDropped = 0;
         all = applyRfi(all, S, cellHz, rtl ? rtlGetGain() : -1.0f, rfiDropped);
-        if (rfiDropped > 0) { dbg("RFI: %d candidates ignored", rfiDropped); }
+        if (rfiDropped > 0) { dbg("RFI: %d candidates ignored, %d left", rfiDropped, (int)all.size()); }
+        // Verification takes about a second per candidate: check the strongest 60 at most, and stop as soon as enough are confirmed
+        if (all.size() > (S.verify ? 60u : 50u)) { all.resize(S.verify ? 60u : 50u); }
         if (S.verify && !stopReq && !all.empty()) {
             all = verifyPeaks(all, BW, S, rtl, kind);
         }
