@@ -2316,7 +2316,9 @@ private:
         // Rank (keep up to 50 for the history, show topN)
         // Many candidates first. The strongest lines are often interference of the phone or tablet; cutting the list to the
         // 20 strongest BEFORE the interference filter and the verification could leave nothing real in it.
-        std::vector<Peak> all = findPeaks(level, f0, cellHz, 400, S.minSepHz, S.minSnrDb);
+        // With verification on, candidates below ~5 dB cannot pass it anyway (it needs about 8 dB): do not waste a second on each
+        const float candSnr = S.verify ? std::max<float>(S.minSnrDb, 5.0f) : S.minSnrDb;
+        std::vector<Peak> all = findPeaks(level, f0, cellHz, 400, S.minSepHz, candSnr);
         dbg("CANDIDATES from the stitched spectrum: %d", (int)all.size());
         for (size_t i = 0; i < all.size() && i < 20; i++) { dbg("  cand %2d  %.4f MHz  %.1f dB  snr %.1f", (int)i + 1, all[i].freq / 1e6, all[i].level, all[i].snr); }
         // Lines of the phone itself (snapshot recorded without the antenna) are not signals
