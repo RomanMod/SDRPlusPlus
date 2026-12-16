@@ -177,6 +177,22 @@ namespace ImGui {
 
         bool centerFrequencyLocked = false;
 
+        // [FEATURE] Subtraction of a recorded interference snapshot from the displayed spectrum (set by the Top Signals module).
+        // Off by default: with subtractRfi == false nothing changes and nothing is computed.
+        struct RfiLineW {
+            double freq;
+            float level;
+        };
+        bool subtractRfi = false;
+        float rfiMarginDb = 6.0f; // a line that is not stronger than the recorded level + margin is removed completely
+        void setRfiSnapshot(const std::vector<RfiLineW>& lines, float gainDb, double f0, double f1);
+
+        // [FEATURE] Mirror images are not mirrored about the displayed center but about a point a few kHz below it. The offset
+        // is learned the first time an image is recognised (center moved) and then used to flag images in a still picture.
+        double imageAxisOffset = 0.0; // Hz, the mirror axis is at (center - imageAxisOffset)
+        bool imageAxisKnown = false;
+        Event<double> onImageAxisLearned;
+
         // [FEATURE] Peak labels (frequency + level above FFT peaks)
         bool showPeakLabels = true;
         float peakThresholdDb = 12.0f; // Minimum height of a peak above the local noise floor
@@ -386,6 +402,16 @@ namespace ImGui {
         std::vector<float> normHold;
         std::vector<float> noiseEst;
         std::vector<PeakCand> peakCands;
+
+        // [FEATURE] Interference snapshot (copy owned by the waterfall) and the buffers of the subtracted spectrum
+        void applyRfiSubtraction(const float* src, float* dst, int n, float curGain);
+        std::mutex rfiMtx;
+        std::vector<RfiLineW> rfiLinesW;
+        std::vector<RfiLineW> rfiLocal;
+        float rfiGainW = -1.0f;
+        int rfiVersion = 0;
+        std::vector<float> rfiTrace;
+        std::vector<float> rfiHold;
 
         // [FEATURE] The noise profile, the normalized copy and the peak list are only recomputed when the data or the view changed
         // (a new FFT line arrived, pan/zoom, settings), not on every UI frame.

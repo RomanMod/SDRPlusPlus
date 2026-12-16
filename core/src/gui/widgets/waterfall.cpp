@@ -6,6 +6,7 @@
 #include <volk/volk.h>
 #include <utils/flog.h>
 #include <gui/gui.h>
+#include <core.h>
 #include <gui/style.h>
 #include <cmath>
 #include <cstdio>
@@ -199,22 +200,39 @@ namespace ImGui {
         const float normRef = normalizeRefFollowsScale ? (fftMin + (0.2f * vertRange)) : normalizeRefDb;
         const std::array<double, 12> cacheKey = { (double)rawFFTSerial, viewOffset, viewBandwidth, (double)dataWidth,
                                                   normalizeSpectrum ? 1.0 : 0.0, fftHold ? 1.0 : 0.0, (double)normRef,
-                                                  (double)peakThresholdDb, showPeakLabels ? 1.0 : 0.0, (double)fftMin, (double)fftMax, 0.0 };
+                                                  (double)peakThresholdDb, showPeakLabels ? 1.0 : 0.0, (double)fftMin, (double)fftMax, subtractRfi ? (double)(rfiVersion + 1) : 0.0 };
         const bool dataChanged = fftCacheInvalid || (cacheKey != fftCacheKey);
         fftCacheKey = cacheKey;
         fftCacheInvalid = false;
+
+        // [FEATURE] Source of the displayed spectrum: the live data, or the live data minus the recorded interference lines.
+        // The normalization, the noise profile and the peak labels below all work on this source.
+        const float* srcBuf = latestFFT;
+        const float* srcHold = latestFFTHold;
+        if (subtractRfi && dataOK && (int)rfiTrace.size() == dataWidth && (int)rfiHold.size() == dataWidth) {
+            if (dataChanged) {
+                float g = -1.0f; // tuner gain now (the snapshot is corrected for a different gain)
+                if (core::modComManager.interfaceExists("rtl_sdr_ctl")) { core::modComManager.callInterface("rtl_sdr_ctl", 5, NULL, &g); }
+                applyRfiSubtraction(latestFFT, rfiTrace.data(), dataWidth, g);
+                if (fftHold && latestFFTHold != NULL) { applyRfiSubtraction(latestFFTHold, rfiHold.data(), dataWidth, g); }
+            }
+            srcBuf = rfiTrace.data();
+            if (fftHold && latestFFTHold != NULL) { srcHold = rfiHold.data(); }
+        }
+        traceBuf = srcBuf;
+        holdBuf = srcHold;
         if (dataOK && bufOK && (normalizeSpectrum || showPeakLabels)) {
-            if (dataChanged) { fftCacheNoiseOK = computeNoiseProfile(latestFFT, normProfile.data(), dataWidth); }
+            if (dataChanged) { fftCacheNoiseOK = computeNoiseProfile(srcBuf, normProfile.data(), dataWidth); }
             if (fftCacheNoiseOK) { noiseBuf = normProfile.data(); }
         }
         if (normalizeSpectrum && noiseBuf != NULL) {
             if (dataChanged) {
                 for (int i = 0; i < dataWidth; i++) {
-                    normFFT[i] = (latestFFT[i] > -300.0f) ? (latestFFT[i] - noiseBuf[i] + normRef) : latestFFT[i];
+                    normFFT[i] = (srcBuf[i] > -300.0f) ? (srcBuf[i] - noiseBuf[i] + normRef) : srcBuf[i];
                 }
-                if (fftHold && latestFFTHold != NULL) {
+                if (fftHold && srcHold != NULL) {
                     for (int i = 0; i < dataWidth; i++) {
-                        normHold[i] = (latestFFTHold[i] > -300.0f) ? (latestFFTHold[i] - noiseBuf[i] + normRef) : latestFFTHold[i];
+                        normHold[i] = (srcHold[i] > -300.0f) ? (srcHold[i] - noiseBuf[i] + normRef) : srcHold[i];
                     }
                 }
             }
@@ -288,7 +306,7 @@ namespace ImGui {
 
         // [FEATURE] Peak labels
         if (showPeakLabels && noiseBuf != NULL && dataOK) {
-            drawPeakLabels(latestFFT, noiseBuf, traceBuf, scaleFactor, dataChanged);
+            drawPeakLabels(srcBuf, noiseBuf, traceBuf, scaleFactor, dataChanged);
         }
 
         FFTRedrawArgs args;
@@ -489,6 +507,41 @@ namespace ImGui {
                         pc.kind = kind;
                     }
                 }
+                // Learn where the mirror axis of this receiver is (it is not exactly the center): from an image and its source
+                if (moved && stableMs >= 400) {
+                    for (const PeakCand& im : peakCands) {
+                        if (im.kind != 1) { continue; }
+                        const PeakCand* src = NULL;
+                        for (const PeakCand& a : peakCands) {
+                            if (a.kind != 0 || a.level < im.level + 3.0f) { continue; }
+                            if (fabs(centerFreq - (0.5 * (a.freq + im.freq))) > 100000.0) { continue; }
+                            if (src == NULL || a.level > src->level) { src = &a; }
+                        }
+                        if (src != NULL) {
+                            const double off = centerFreq - (0.5 * (src->freq + im.freq));
+                            const double prev = imageAxisOffset;
+                            imageAxisOffset = imageAxisKnown ? ((0.7 * imageAxisOffset) + (0.3 * off)) : off;
+                            imageAxisKnown = true;
+                            if (fabs(imageAxisOffset - prev) > 100.0) { onImageAxisLearned.emit(imageAxisOffset); }
+                        }
+                    }
+                }
+                // With a known axis, images are recognised in a still picture too: a weaker peak that sits symmetrically to a
+                // stronger one about the mirror axis
+                if (imageAxisKnown) {
+                    const double axis = centerFreq - imageAxisOffset;
+                    const double tolAxis = std::max<double>(2.0 * pxHz0, 2500.0);
+                    for (PeakCand& b : peakCands) {
+                        if (b.kind != 0) { continue; }
+                        for (const PeakCand& a : peakCands) {
+                            if (&a == &b || a.kind == 1 || a.level < b.level + 4.0f) { continue; }
+                            if (fabs(a.freq - b.freq) > 4.0 * pxHz0 && fabs((0.5 * (a.freq + b.freq)) - axis) <= tolAxis) {
+                                b.kind = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (!refValid || stableMs >= 900) {
                     refPeaks.clear();
                     for (const PeakCand& pc : peakCands) {
@@ -660,6 +713,74 @@ namespace ImGui {
     void WaterFall::releaseLatestRawFFT() {
         buf_mtx.unlock();
     }
+
+    // [FEATURE] Snapshot of the interference (lines recorded without the antenna) from the Top Signals module
+    void WaterFall::setRfiSnapshot(const std::vector<RfiLineW>& lines, float gainDb, double f0, double f1) {
+        (void)f0;
+        (void)f1;
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        rfiLinesW = lines;
+        rfiGainW = gainDb;
+        rfiVersion++;
+    }
+
+    // [RFI-SUB-BEGIN]
+    // dst = src minus the recorded interference lines. A line is a narrow peak at a known frequency:
+    //  - if the live peak there is not stronger than the recorded level + margin, it is replaced by a straight line between
+    //    the spectrum on both sides of it (the interference disappears, noise stays);
+    //  - if a real signal is clearly stronger, the power of the recorded line is subtracted from it.
+    // Lines of the snapshot that are outside of the displayed range are skipped. Nothing is ever raised.
+    void WaterFall::applyRfiSubtraction(const float* src, float* dst, int n, float curGain) {
+        memcpy(dst, src, (size_t)n * sizeof(float));
+        float snapGain;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            rfiLocal = rfiLinesW;
+            snapGain = rfiGainW;
+        }
+        if (rfiLocal.empty() || n < 16 || viewBandwidth <= 0.0) { return; }
+        const double pxHz = viewBandwidth / (double)n;
+        const float gdelta = (snapGain >= 0.0f && curGain >= 0.0f) ? (curGain - snapGain) : 0.0f;
+        const double tolHz = std::max<double>(1500.0, 2.0 * pxHz);
+        const int tolPx = std::max<int>(1, (int)ceil(tolHz / pxHz));
+        for (const RfiLineW& l : rfiLocal) {
+            if (l.freq < lowerFreq - tolHz || l.freq > upperFreq + tolHz) { continue; }
+            const int c = (int)floor((l.freq - lowerFreq) / pxHz);
+            const int pa = std::max<int>(0, c - tolPx);
+            const int pb = std::min<int>(n - 1, c + tolPx);
+            if (pb - pa < 2) { continue; }
+            int pm = pa;
+            for (int i = pa; i <= pb; i++) {
+                if (dst[i] > dst[pm]) { pm = i; }
+            }
+            if (dst[pm] < -300.0f) { continue; } // hidden / no data
+            // The spectrum just outside of the window on both sides
+            const int la = std::max<int>(0, pa - 3);
+            const int lb = std::min<int>(n - 1, pb + 3);
+            double sumL = 0.0, sumR = 0.0;
+            int nL = 0, nR = 0;
+            for (int i = la; i < pa; i++) { sumL += dst[i]; nL++; }
+            for (int i = pb + 1; i <= lb; i++) { sumR += dst[i]; nR++; }
+            if (nL == 0 && nR == 0) { continue; }
+            const float leftV = (nL > 0) ? (float)(sumL / nL) : (float)(sumR / nR);
+            const float rightV = (nR > 0) ? (float)(sumR / nR) : leftV;
+            const float lineLevel = l.level + gdelta;
+            if (dst[pm] <= lineLevel + rfiMarginDb) {
+                for (int i = pa; i <= pb; i++) {
+                    const float t = (float)(i - pa) / (float)(pb - pa);
+                    const float fill = (leftV * (1.0f - t)) + (rightV * t);
+                    if (fill < dst[i]) { dst[i] = fill; }
+                }
+            }
+            else {
+                const double pPk = pow(10.0, (double)dst[pm] / 10.0);
+                const double pLn = pow(10.0, (double)lineLevel / 10.0);
+                const double pFl = pow(10.0, (double)(0.5f * (leftV + rightV)) / 10.0);
+                dst[pm] = (float)(10.0 * log10(std::max<double>(pPk - pLn, pFl)));
+            }
+        }
+    }
+    // [RFI-SUB-END]
 
     void WaterFall::drawWaterfall() {
         if (waterfallUpdate) {
@@ -1231,6 +1352,8 @@ namespace ImGui {
         normProfile.assign(dataWidth, 0.0f);
         normFFT.assign(dataWidth, 0.0f);
         normHold.assign(dataWidth, 0.0f);
+        rfiTrace.assign(dataWidth, 0.0f);
+        rfiHold.assign(dataWidth, 0.0f);
         noiseEst.assign((dataWidth / 8) + 2, 0.0f);
         peakCands.clear();
         peakCands.reserve(kMaxPeakCands);
