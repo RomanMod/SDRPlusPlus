@@ -212,6 +212,7 @@ struct Settings {
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
     int settleMs = 400;
+    bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
     int passes = 1; // sweeps in alternating directions (up, down, up...); the results of the passes are combined
@@ -235,7 +236,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -252,7 +253,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -281,6 +282,8 @@ public:
         config.release();
         loadHistory();
         loadRfi();
+        pushRfiToWaterfall();
+        applyRfiGraph();
         refreshPresetNames();
         {
             config.acquire();
@@ -296,6 +299,7 @@ public:
         gui::menu.removeEntry(name);
         stopAndJoin();
         saveCurrent();
+        gui::waterfall.subtractRfi = false; // the module is going away: the graph is back to normal
         std::lock_guard<std::mutex> lck(dbgMtx);
         if (dbgFile != NULL) { fclose(dbgFile); dbgFile = NULL; }
     }
@@ -373,6 +377,36 @@ private:
         config.acquire();
         config.conf["rfi"] = j;
         config.release(true);
+    }
+
+    // Gives the snapshot to the waterfall, which subtracts it from the displayed spectrum while the button is on
+    void pushRfiToWaterfall() {
+        std::vector<ImGui::WaterFall::RfiLineW> v;
+        float g;
+        double f0, f1;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            for (const RfiLine& l : rfi.lines) {
+                ImGui::WaterFall::RfiLineW w;
+                w.freq = l.freq;
+                w.level = l.level;
+                v.push_back(w);
+            }
+            g = rfi.gain;
+            f0 = rfi.f0;
+            f1 = rfi.f1;
+        }
+        gui::waterfall.setRfiSnapshot(v, g, f0, f1);
+    }
+
+    void applyRfiGraph() {
+        bool have;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            have = !rfi.lines.empty();
+        }
+        gui::waterfall.rfiMarginDb = st.rfiMarginDb;
+        gui::waterfall.subtractRfi = st.rfiGraph && have;
     }
 
     void startRfiRecording(bool merge) {
@@ -723,6 +757,8 @@ private:
                     _this->rfi = RfiSnap();
                 }
                 _this->saveRfi();
+                _this->pushRfiToWaterfall();
+                _this->applyRfiGraph();
             }
             ImGui::TextWrapped("Tip: set Passes to 2-3 before recording, the lines of the passes are merged (the strongest value is kept).");
         }
@@ -802,6 +838,29 @@ private:
         {
             std::lock_guard<std::mutex> lck(_this->resMtx);
             ImGui::TextWrapped("Status: %s", _this->status.c_str());
+        }
+
+        // Subtract the recorded interference on the graph (on / off)
+        {
+            bool have;
+            {
+                std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                have = !_this->rfi.lines.empty();
+            }
+            gui::waterfall.rfiMarginDb = st.rfiMarginDb;
+            if (!have) {
+                ImGui::TextWrapped("Graph: no interference snapshot yet (see Interference of the phone).");
+            }
+            else {
+                const bool on = st.rfiGraph;
+                if (on) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+                if (ImGui::Button(on ? "Graph: snapshot SUBTRACTED (tap to turn off)##br_rfigraph" : "Subtract the snapshot on the graph##br_rfigraph", ImVec2(w, 0))) {
+                    st.rfiGraph = !st.rfiGraph;
+                    _this->applyRfiGraph();
+                    ch = true;
+                }
+                if (on) { ImGui::PopStyleColor(); }
+            }
         }
 
         _this->drawAskPopup();
@@ -2303,6 +2362,8 @@ private:
                 rfi = n;
             }
             saveRfi();
+            pushRfiToWaterfall();
+            applyRfiGraph();
             if (perStepDS && rtl && rtlGetDS() != origDS) { rtlSetDS(origDS); }
             tuneTo(origCenter);
             char m[160];
