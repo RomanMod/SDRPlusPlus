@@ -30,6 +30,8 @@ public:
 
     bool lockWaterfallControls = false;
     int maxFps = 0; // [FEATURE] 0 = unlimited
+    bool autoRange = false;        // [FEATURE] keep the Min/Max sliders (FFT and waterfall) adjusted to the live spectrum
+    float autoRangeSpan = 35.0f;   // dB shown above the noise floor
     bool playButtonLocked = false;
 
     Event<bool> onPlayStateChange;
@@ -46,6 +48,7 @@ private:
     // GUI Variables
     bool firstMenuRender = true;
     bool startedWithMenuClosed = false;
+    void updateAutoRange();
     float fftMin = -70.0;
     float fftMax = 0.0;
     float bw = 8000000;

@@ -137,6 +137,17 @@ inline void formatPeakFreq(double freq, double resolutionHz, char* buf, size_t s
 }
 // [HELPERS-END]
 
+// [FEATURE] Screen x range of the useful window (the receiver band is centered on centerFreq, wholeBandwidth wide)
+static inline void windowXRange(double lowerFreq, double viewBandwidth, double centerFreq, double wholeBandwidth, float x0, float x1,
+                                float lo, float hi, float& xa, float& xb) {
+    const double bandLow = centerFreq - (wholeBandwidth / 2.0);
+    const double fa = bandLow + ((double)lo * wholeBandwidth);
+    const double fb = bandLow + ((double)hi * wholeBandwidth);
+    const double sc = (double)(x1 - x0) / viewBandwidth;
+    xa = (float)((double)x0 + ((fa - lowerFreq) * sc));
+    xb = (float)((double)x0 + ((fb - lowerFreq) * sc));
+}
+
 namespace ImGui {
     WaterFall::WaterFall() {
         fftMin = -70.0;
@@ -302,6 +313,16 @@ namespace ImGui {
                 window->DrawList->AddLine(ImVec2(fftAreaMin.x + i - 1, roundf(aPos)),
                                           ImVec2(fftAreaMin.x + i, roundf(bPos)), traceHold, 1.0);
             }
+        }
+
+        // [FEATURE] Useful window: cover the rest of the spectrum
+        float winXa = fftAreaMin.x, winXb = fftAreaMax.x;
+        if (windowMask && viewBandwidth > 0.0) {
+            windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, fftAreaMin.x, fftAreaMax.x, windowLo, windowHi, winXa, winXb);
+            const ImU32 cover = IM_COL32(8, 8, 8, 245);
+            const float top = fftAreaMin.y + 1;
+            if (winXa > fftAreaMin.x) { window->DrawList->AddRectFilled(ImVec2(fftAreaMin.x, top), ImVec2(std::min<float>(winXa, fftAreaMax.x), fftAreaMax.y), cover); }
+            if (winXb < fftAreaMax.x) { window->DrawList->AddRectFilled(ImVec2(std::max<float>(winXb, fftAreaMin.x), top), ImVec2(fftAreaMax.x, fftAreaMax.y), cover); }
         }
 
         // [FEATURE] Peak labels
@@ -652,6 +673,11 @@ namespace ImGui {
             // 6. Horizontal position: same double formula as the frequency grid, then clamped to the plot
             const float xPeak = fftAreaMin.x + (float)((freq - lowerFreq) * horizScale);
             if (xPeak < fftAreaMin.x || xPeak > fftAreaMax.x) { continue; }
+            if (windowMask && viewBandwidth > 0.0) {
+                float xa, xb;
+                windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, fftAreaMin.x, fftAreaMax.x, windowLo, windowHi, xa, xb);
+                if (xPeak < xa || xPeak > xb) { continue; }
+            }
             const float left = std::clamp<float>(xPeak - (w * 0.5f), fftAreaMin.x + 2.0f, fftAreaMax.x - w - 2.0f);
             const float cx = left + (w * 0.5f);
 
@@ -790,6 +816,13 @@ namespace ImGui {
         {
             std::lock_guard<std::mutex> lck(texMtx);
             window->DrawList->AddImage((void*)(intptr_t)textureId, wfMin, wfMax);
+        }
+        if (windowMask && viewBandwidth > 0.0) {
+            float xa, xb;
+            windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, wfMin.x, wfMax.x, windowLo, windowHi, xa, xb);
+            const ImU32 cover = IM_COL32(8, 8, 8, 245);
+            if (xa > wfMin.x) { window->DrawList->AddRectFilled(wfMin, ImVec2(std::min<float>(xa, wfMax.x), wfMax.y), cover); }
+            if (xb < wfMax.x) { window->DrawList->AddRectFilled(ImVec2(std::max<float>(xb, wfMin.x), wfMin.y), wfMax, cover); }
         }
         
         ImVec2 mPos = ImGui::GetMousePos();

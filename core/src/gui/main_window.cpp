@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+#include <vector>
 #include <chrono>
 #include <thread>
 #include <gui/main_window.h>
@@ -259,7 +262,36 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
     sigpath::vfoManager.setCenterOffset(name, _this->initComplete ? newOffset : offset);
 }
 
+// [FEATURE] Automatic Min/Max: once every half second the noise floor (median of the spectrum) is measured and the sliders
+// glide towards "floor - 6 dB ... floor + span", so that weak peaks and their waterfall tracks stay visible without touching
+// the sliders. The sliders drive the FFT and the waterfall at once.
+void MainWindow::updateAutoRange() {
+    if (!autoRange) { return; }
+    static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds(500)) { return; }
+    last = now;
+    int w = 0;
+    float* d = gui::waterfall.acquireLatestFFT(w);
+    if (d == NULL) { return; } // acquireLatestFFT has already released its lock in this case
+    std::vector<float> v;
+    v.reserve((size_t)w);
+    for (int i = 0; i < w; i++) {
+        if (d[i] > -300.0f && std::isfinite(d[i])) { v.push_back(d[i]); }
+    }
+    gui::waterfall.releaseLatestFFT();
+    if (v.size() < 16) { return; }
+    std::nth_element(v.begin(), v.begin() + (long)(v.size() / 2), v.end());
+    const float floorDb = v[v.size() / 2];
+    const float targetMin = std::clamp<float>(floorDb - 6.0f, -160.0f, -30.0f);
+    const float targetMax = std::clamp<float>(floorDb + autoRangeSpan, targetMin + 20.0f, 0.0f);
+    fftMin += 0.25f * (targetMin - fftMin);
+    fftMax += 0.25f * (targetMax - fftMax);
+}
+
 void MainWindow::draw() {
+    updateAutoRange();
+
     // [FEATURE] Frame limiter: the UI is redrawn at the screen rate (60 FPS) all the time, which is a big part of the CPU
     // load on a phone. Limiting it to 30 FPS or less roughly halves that part.
     if (maxFps > 0) {

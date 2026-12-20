@@ -212,6 +212,13 @@ struct Settings {
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
     int settleMs = 400;
+    float winLo = 0.10f;        // useful part of the receiver band, as fractions (0 = lowest frequency of the capture)
+    float winHi = 0.90f;
+    bool winMask = false;       // cover everything outside of the window on the graph
+    bool autoRangeOn = false;   // automatic Min/Max of the FFT and waterfall
+    float autoRangeSpan = 35.0f;
+    int driftSpeedId = 4;     // auto tune: index in driftRates
+    bool driftBounce = false; // auto tune: turn around at the ends of the sweep range
     bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
@@ -236,7 +243,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -253,14 +260,18 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
         dsBranch = std::clamp<int>(dsBranch, 1, 2);
         dongle = std::clamp<int>(dongle, 0, 2);
         passes = std::clamp<int>(passes, 1, 5);
+        driftSpeedId = std::clamp<int>(driftSpeedId, 0, 10);
         rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
+        winLo = std::clamp<float>(winLo, 0.0f, 0.90f);
+        winHi = std::clamp<float>(winHi, winLo + 0.05f, 1.0f);
+        autoRangeSpan = std::clamp<float>(autoRangeSpan, 15.0f, 60.0f);
         gainDb = std::clamp<float>(gainDb, 0.0f, 60.0f);
         settleMs = std::clamp<int>(settleMs, 50, 5000);
         dwellMs = std::clamp<int>(dwellMs, 100, 10000);
@@ -284,6 +295,7 @@ public:
         loadRfi();
         pushRfiToWaterfall();
         applyRfiGraph();
+        applyViewHelpers();
         refreshPresetNames();
         {
             config.acquire();
@@ -293,13 +305,21 @@ public:
         }
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
+
+        // The smooth auto tune runs on every frame of the waterfall, also while the menu is closed
+        inputHandler.ctx = this;
+        inputHandler.handler = driftInput;
+        gui::waterfall.onInputProcess.bindHandler(&inputHandler);
     }
 
     ~BandRankerModule() {
         gui::menu.removeEntry(name);
+        gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
         stopAndJoin();
         saveCurrent();
         gui::waterfall.subtractRfi = false; // the module is going away: the graph is back to normal
+        gui::waterfall.windowMask = false;
+        gui::mainWindow.autoRange = false;
         std::lock_guard<std::mutex> lck(dbgMtx);
         if (dbgFile != NULL) { fclose(dbgFile); dbgFile = NULL; }
     }
@@ -317,6 +337,62 @@ private:
         static const int table[] = { 250, 500, 1000, 2500, 5000 };
         return table[std::clamp<int>(id, 0, 4)];
     }
+
+    // ---------------------------------------------------- auto tune (drift)
+    // The tuned frequency moves smoothly up or down at a chosen speed (kHz per second), like a tuning knob that turns by itself.
+    static double driftRate(int id) {
+        static const double rates[] = { 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 25000.0, 50000.0, 100000.0, 250000.0, 500000.0, 1000000.0 };
+        return rates[std::clamp<int>(id, 0, 10)]; // Hz per second
+    }
+
+    static void driftInput(ImGui::WaterFall::InputHandlerArgs args, void* ctx) {
+        (void)args;
+        ((BandRankerModule*)ctx)->driftTick();
+    }
+
+    // Current tuned frequency (VFO), 0 if there is none
+    static bool currentTuned(double& freq) {
+        auto it = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
+        if (it == gui::waterfall.vfos.end()) { return false; }
+        freq = gui::waterfall.getCenterFrequency() + it->second->generalOffset;
+        return true;
+    }
+
+    void startDrift(int dir) {
+        double f;
+        if (!currentTuned(f)) { return; }
+        driftFreq = f;
+        driftLastTime = ImGui::GetTime();
+        driftDir = dir;
+    }
+
+    void driftTick() {
+        if (driftDir == 0) { return; }
+        if (running) { driftDir = 0; return; } // a sweep retunes the receiver by itself
+        double actual;
+        if (!currentTuned(actual)) { driftDir = 0; return; }
+        const double now = ImGui::GetTime();
+        double dt = now - driftLastTime;
+        driftLastTime = now;
+        if (dt <= 0.0) { return; }
+        dt = std::min<double>(dt, 0.1);
+        const double rate = driftRate(st.driftSpeedId);
+        // The user tuned somewhere else in the meantime (frequency digits, a list, a click): continue from there
+        if (fabs(actual - driftFreq) > std::max<double>(300.0, 5.0 * rate * dt)) { driftFreq = actual; }
+        driftFreq += (double)driftDir * rate * dt;
+        if (st.driftBounce && st.stopFreq > st.startFreq) {
+            if (driftFreq >= st.stopFreq) { driftFreq = st.stopFreq; driftDir = -1; }
+            else if (driftFreq <= st.startFreq) { driftFreq = st.startFreq; driftDir = 1; }
+        }
+        if (driftFreq <= 0.0) { driftFreq = 0.0; driftDir = 0; }
+        const double target = round(driftFreq);
+        if (fabs(target - actual) >= 1.0) { tuner::normalTuning(gui::waterfall.selectedVFO, target); }
+    }
+
+    int driftDir = 0; // -1 back, 0 stopped, +1 forward
+    double driftFreq = 0.0;
+    double driftLastTime = 0.0;
+    EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
 
     // ----------------------------------------------- interference snapshot
     // The phone itself radiates narrow lines (switching supplies, the screen, USB). A sweep recorded WITHOUT the antenna
@@ -397,6 +473,15 @@ private:
             f1 = rfi.f1;
         }
         gui::waterfall.setRfiSnapshot(v, g, f0, f1);
+    }
+
+    // Hands the display helpers (useful window, automatic Min/Max) to the waterfall and the main window. Cheap, called every frame.
+    void applyViewHelpers() {
+        gui::waterfall.windowLo = st.winLo;
+        gui::waterfall.windowHi = st.winHi;
+        gui::waterfall.windowMask = st.winMask;
+        gui::mainWindow.autoRange = st.autoRangeOn;
+        gui::mainWindow.autoRangeSpan = st.autoRangeSpan;
     }
 
     void applyRfiGraph() {
@@ -722,6 +807,29 @@ private:
             }
         }
 
+        if (ImGui::CollapsingHeader("Auto tune (smooth drift)##br_hdrift")) {
+            ImGui::TextWrapped("The tuned frequency moves by itself, smoothly. Pick a speed, then Forward or Back. Tune by hand at any time: the drift continues from there.");
+            ImGui::LeftLabel("Speed");
+            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+            ch |= ImGui::Combo("##br_dspeed", &st.driftSpeedId, "0.5 kHz/s\0" "1 kHz/s\0" "2 kHz/s\0" "5 kHz/s\0" "10 kHz/s\0" "25 kHz/s\0" "50 kHz/s\0" "100 kHz/s\0" "250 kHz/s\0" "500 kHz/s\0" "1 MHz/s\0");
+            ch |= ImGui::Checkbox("Turn around at the ends of the sweep range##br_dbounce", &st.driftBounce);
+            const float bw3 = (w - (2.0f * ImGui::GetStyle().ItemSpacing.x)) / 3.0f;
+            const int dir = _this->driftDir;
+            if (dir < 0) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+            if (ImGui::Button("<< Back##br_dback", ImVec2(bw3, 0))) { _this->startDrift(-1); }
+            if (dir < 0) { ImGui::PopStyleColor(); }
+            ImGui::SameLine();
+            if (ImGui::Button("Stop##br_dstop", ImVec2(bw3, 0))) { _this->driftDir = 0; }
+            ImGui::SameLine();
+            if (dir > 0) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+            if (ImGui::Button("Forward >>##br_dfwd", ImVec2(bw3, 0))) { _this->startDrift(1); }
+            if (dir > 0) { ImGui::PopStyleColor(); }
+            double cur = 0.0;
+            if (!currentTuned(cur)) { ImGui::TextUnformatted("No tuned frequency (no VFO)."); }
+            else if (dir == 0) { ImGui::Text("Stopped at %.4f MHz", cur / 1e6); }
+            else { ImGui::Text("%s at %.1f kHz/s: %.4f MHz", dir > 0 ? "Forward" : "Back", driftRate(st.driftSpeedId) / 1000.0, cur / 1e6); }
+        }
+
         if (ImGui::CollapsingHeader("Interference of the phone##br_hi")) {
             ImGui::TextWrapped("The phone radiates its own lines. Record them once WITHOUT the antenna (the dongle stays plugged in). Later sweeps ignore signals that match them and are not clearly stronger.");
             RfiSnap snap;
@@ -861,6 +969,47 @@ private:
                 }
                 if (on) { ImGui::PopStyleColor(); }
             }
+        }
+
+        // Display helpers: automatic Min/Max of the sliders and the useful window of the band
+        {
+            auto toggle = [&](const char* onText, const char* offText, bool v) -> bool {
+                if (v) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+                const bool pressed = ImGui::Button(v ? onText : offText, ImVec2(w, 0));
+                if (v) { ImGui::PopStyleColor(); }
+                return pressed;
+            };
+            if (toggle("Auto Min/Max: ON (tap to turn off)##br_autorange", "Auto Min/Max of the FFT and waterfall##br_autorange", st.autoRangeOn)) {
+                st.autoRangeOn = !st.autoRangeOn;
+                ch = true;
+            }
+            if (toggle("Window: only the useful part is shown (tap to turn off)##br_winmask", "Show only the useful window##br_winmask", st.winMask)) {
+                st.winMask = !st.winMask;
+                ch = true;
+            }
+            if (ImGui::CollapsingHeader("Display helpers##br_hdh")) {
+                int lo = (int)lroundf(st.winLo * 100.0f);
+                int hi = (int)lroundf(st.winHi * 100.0f);
+                ImGui::LeftLabel("Window from (%)");
+                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                if (ImGui::SliderInt("##br_wlo", &lo, 0, 90)) {
+                    st.winLo = (float)lo / 100.0f;
+                    if (st.winHi < st.winLo + 0.05f) { st.winHi = st.winLo + 0.05f; }
+                    ch = true;
+                }
+                ImGui::LeftLabel("Window to (%)");
+                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                if (ImGui::SliderInt("##br_whi", &hi, 10, 100)) {
+                    st.winHi = (float)hi / 100.0f;
+                    if (st.winLo > st.winHi - 0.05f) { st.winLo = st.winHi - 0.05f; }
+                    ch = true;
+                }
+                ImGui::LeftLabel("Auto span (dB)");
+                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                ch |= ImGui::SliderFloat("##br_aspan", &st.autoRangeSpan, 15.0f, 60.0f, "%.0f");
+                ImGui::TextWrapped("The window is a part of the receiver band: 0%% is the lowest frequency of the capture, 100%% the highest. Outside of it the graph and the waterfall are covered.");
+            }
+            _this->applyViewHelpers();
         }
 
         _this->drawAskPopup();
@@ -1245,7 +1394,7 @@ private:
             dbg("DISPLAY trace (%d px, %.1f Hz/px): strongest point within +-5 kHz of the target is pixel %d = %.0f Hz, %.1f dB, drawn at x %.1f (VFO line x %.1f, difference %.1f px)",
                 w, pxHz, pm, fm, tr[pm], xm, vfoX, xm - vfoX);
         }
-        gui::waterfall.releaseLatestFFT();
+        if (tr != NULL) { gui::waterfall.releaseLatestFFT(); } // acquireLatestFFT keeps the lock only when it returns data
     }
 
     // Debug only: 1.5 s after a tap, measure what the live spectrum shows at the target frequency
@@ -1917,6 +2066,7 @@ private:
     }
 
     void beginSweep() {
+        driftDir = 0; // the sweep moves the receiver
         stopAndJoin();
         saveCurrent();
         stopReq = false;

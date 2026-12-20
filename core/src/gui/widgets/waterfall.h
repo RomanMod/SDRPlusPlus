@@ -184,6 +184,13 @@ namespace ImGui {
             float level;
         };
         bool subtractRfi = false;
+
+        // [FEATURE] "Useful window": the receiver is only trustworthy in a part of its band (roll-off at the edges, the DC notch,
+        // mirror images). With windowMask on, everything outside [windowLo, windowHi] (fractions of the receiver band, 0 = lowest
+        // frequency) is covered on the FFT and on the waterfall, and no peak labels are drawn there.
+        bool windowMask = false;
+        float windowLo = 0.10f;
+        float windowHi = 0.90f;
         float rfiMarginDb = 6.0f; // a line that is not stronger than the recorded level + margin is removed completely
         void setRfiSnapshot(const std::vector<RfiLineW>& lines, float gainDb, double f0, double f1);
 

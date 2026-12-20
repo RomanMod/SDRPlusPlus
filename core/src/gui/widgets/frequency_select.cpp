@@ -130,6 +130,10 @@ void FrequencySelect::draw() {
         }
     }
 
+    if (gui::mainWindow.lockWaterfallControls) {
+        holdDir = 0;
+        holdDigit = -1;
+    }
     if (!gui::mainWindow.lockWaterfallControls) {
         ImVec2 mousePos = ImGui::GetMousePos();
         bool leftClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
@@ -144,6 +148,10 @@ void FrequencySelect::draw() {
                 window->DrawList->AddRectFilled(digitTopMins[i], digitTopMaxs[i], IM_COL32(255, 0, 0, 75));
                 if (leftClick) {
                     incrementDigit(i);
+                    holdDigit = i; // [FEATURE] start of the auto-repeat
+                    holdDir = 1;
+                    holdStartTime = ImGui::GetTime();
+                    holdLastTick = holdStartTime + 0.45 - 0.14;
                 }
                 onDigit = true;
             }
@@ -151,6 +159,10 @@ void FrequencySelect::draw() {
                 window->DrawList->AddRectFilled(digitBottomMins[i], digitBottomMaxs[i], IM_COL32(0, 0, 255, 75));
                 if (leftClick) {
                     decrementDigit(i);
+                    holdDigit = i; // [FEATURE] start of the auto-repeat
+                    holdDir = -1;
+                    holdStartTime = ImGui::GetTime();
+                    holdLastTick = holdStartTime + 0.45 - 0.14;
                 }
                 onDigit = true;
             }
@@ -196,6 +208,32 @@ void FrequencySelect::draw() {
             }
         }
         digitHovered = hovered;
+
+        // [FEATURE] Auto-repeat while the arrow is held (mouse button or finger down on the same half of the same digit)
+        if (holdDir != 0 && holdDigit >= 0) {
+            const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            const bool inside = (holdDir > 0) ? isInArea(mousePos, digitTopMins[holdDigit], digitTopMaxs[holdDigit])
+                                               : isInArea(mousePos, digitBottomMins[holdDigit], digitBottomMaxs[holdDigit]);
+            if (!down || !inside) {
+                holdDir = 0;
+                holdDigit = -1;
+            }
+            else {
+                const double now = ImGui::GetTime();
+                const double held = now - holdStartTime;
+                if (held >= 0.45) {
+                    // The longer it is held, the faster it goes (also for moving a long way, e.g. the MHz digit)
+                    const double interval = (held < 1.95) ? 0.14 : ((held < 3.45) ? 0.08 : 0.04);
+                    int ticks = 0;
+                    while ((now - holdLastTick) >= interval && ticks < 3) {
+                        (holdDir > 0) ? incrementDigit(holdDigit) : decrementDigit(holdDigit);
+                        holdLastTick += interval;
+                        ticks++;
+                    }
+                    if ((now - holdLastTick) >= interval) { holdLastTick = now; } // do not catch up after a stall
+                }
+            }
+        }
 
         if (isInArea(mousePos, digitTopMins[0], digitBottomMaxs[11])) {
             bool shortcutKey = io.ConfigMacOSXBehaviors ? (io.KeyMods == ImGuiKeyModFlags_Super) : (io.KeyMods == ImGuiKeyModFlags_Ctrl);
