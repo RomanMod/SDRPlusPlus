@@ -209,9 +209,26 @@ namespace ImGui {
         const bool dataOK = (latestFFT != NULL && fftLines != 0);
         const bool bufOK = ((int)normProfile.size() == dataWidth) && ((int)normFFT.size() == dataWidth) && ((int)normHold.size() == dataWidth);
         const float normRef = normalizeRefFollowsScale ? (fftMin + (0.2f * vertRange)) : normalizeRefDb;
-        const std::array<double, 12> cacheKey = { (double)rawFFTSerial, viewOffset, viewBandwidth, (double)dataWidth,
+        // [FEATURE] The waterfall shows the spectrum with the interference subtracted too: when that is switched on or off, or the
+        // snapshot or its strength changes, the picture is built again from the stored raw lines.
+        {
+            const bool wfOn = subtractRfi;
+            if (wfOn != lastWfRfiOn || (wfOn && rfiVersion != lastWfRfiVer)) {
+                lastWfRfiOn = wfOn;
+                lastWfRfiVer = rfiVersion;
+                if (wfOn) {
+                    float g0 = -1.0f;
+                    if (core::modComManager.interfaceExists("rtl_sdr_ctl")) { core::modComManager.callInterface("rtl_sdr_ctl", 5, NULL, &g0); }
+                    rfiCurGain = g0;
+                }
+                std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+                updateWaterfallFb();
+            }
+        }
+        const std::array<double, 13> cacheKey = { (double)rawFFTSerial, viewOffset, viewBandwidth, (double)dataWidth,
                                                   normalizeSpectrum ? 1.0 : 0.0, fftHold ? 1.0 : 0.0, (double)normRef,
-                                                  (double)peakThresholdDb, showPeakLabels ? 1.0 : 0.0, (double)fftMin, (double)fftMax, subtractRfi ? (double)(rfiVersion + 1) : 0.0 };
+                                                  (double)peakThresholdDb, showPeakLabels ? 1.0 : 0.0, (double)fftMin, (double)fftMax, subtractRfi ? (double)(rfiVersion + 1) : 0.0,
+                                                  peakLineOn ? (double)peakLineDb : -1000.0 };
         const bool dataChanged = fftCacheInvalid || (cacheKey != fftCacheKey);
         fftCacheKey = cacheKey;
         fftCacheInvalid = false;
@@ -224,6 +241,7 @@ namespace ImGui {
             if (dataChanged) {
                 float g = -1.0f; // tuner gain now (the snapshot is corrected for a different gain)
                 if (core::modComManager.interfaceExists("rtl_sdr_ctl")) { core::modComManager.callInterface("rtl_sdr_ctl", 5, NULL, &g); }
+                rfiCurGain = g;
                 applyRfiSubtraction(latestFFT, rfiTrace.data(), dataWidth, g);
                 if (fftHold && latestFFTHold != NULL) { applyRfiSubtraction(latestFFTHold, rfiHold.data(), dataWidth, g); }
             }
@@ -330,6 +348,9 @@ namespace ImGui {
             drawPeakLabels(srcBuf, noiseBuf, traceBuf, scaleFactor, dataChanged);
         }
 
+        // [FEATURE] Level line, markers and their panel (on top of everything else in the graph)
+        drawOverlay(dataOK ? traceBuf : NULL, scaleFactor, dataOK);
+
         FFTRedrawArgs args;
         args.min = fftAreaMin;
         args.max = fftAreaMax;
@@ -419,6 +440,254 @@ namespace ImGui {
     // [FEATURE] Finds peaks in `data` (true dB values), refines their frequency with a parabola through the 3 raw FFT bins
     // around the maximum and draws "freq / level" labels. `shown` is the buffer that is actually drawn (it differs from
     // `data` when normalization is on) and is only used for the vertical position.
+    // ----------------------------------------------------------------- level line, markers and their panel
+    static std::string fmtFreqTool(double f) {
+        char b[48];
+        const double a = fabs(f);
+        if (a >= 1e9) { snprintf(b, sizeof(b), "%.6f GHz", f / 1e9); }
+        else if (a >= 1e6) { snprintf(b, sizeof(b), "%.6f MHz", f / 1e6); }
+        else if (a >= 1e3) { snprintf(b, sizeof(b), "%.3f kHz", f / 1e3); }
+        else { snprintf(b, sizeof(b), "%.0f Hz", f); }
+        return std::string(b);
+    }
+
+    void WaterFall::saveToolsConfig() {
+        core::configManager.acquire();
+        core::configManager.conf["peakLineOn"] = peakLineOn;
+        core::configManager.conf["peakLineDb"] = peakLineDb;
+        core::configManager.release(true);
+    }
+
+    // Frequency of the strongest point of the spectrum that is on screen
+    bool WaterFall::strongestPeak(double& freq) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        if (latestFFT == NULL || dataWidth < 8 || viewBandwidth <= 0.0) { return false; }
+        int best = -1;
+        float bestV = -1e9f;
+        for (int i = 2; i < dataWidth - 2; i++) {
+            if (latestFFT[i] > bestV && std::isfinite(latestFFT[i])) { bestV = latestFFT[i]; best = i; }
+        }
+        if (best < 0) { return false; }
+        freq = lowerFreq + (((double)best + 0.5) * viewBandwidth / (double)dataWidth);
+        return true;
+    }
+
+    bool WaterFall::processOverlayInputs() {
+        if (fftHeight <= 0 || viewBandwidth <= 0.0 || fftMax <= fftMin) { return false; }
+        const ImVec2 mp = ImGui::GetMousePos();
+        const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        auto in = [&](const ImVec2& a, const ImVec2& b) { return mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y; };
+        const float sf = (float)fftHeight / (fftMax - fftMin);
+        const float fftW = std::max<float>(1.0f, fftAreaMax.x - fftAreaMin.x);
+
+        auto applyDrag = [&]() {
+            if (toolDrag == 1) {
+                peakLineDb = std::clamp<float>(fftMin + ((fftAreaMax.y - mp.y) / sf), fftMin, fftMax);
+            }
+            else if (toolDrag >= 2) {
+                markerFreq[toolDrag - 2] = lowerFreq + ((double)std::clamp<float>(mp.x - fftAreaMin.x, 0.0f, fftW) / (double)fftW) * viewBandwidth;
+            }
+        };
+
+        if (toolDrag != 0) {
+            if (!down) {
+                toolDrag = 0;
+                saveToolsConfig();
+                return true; // the release itself is not a click for the waterfall
+            }
+            applyDrag();
+            ImGui::SetMouseCursor(toolDrag == 1 ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+            return true;
+        }
+
+        // Hints for the mouse cursor
+        const float grab = 14.0f * style::uiScale;
+        float bestD = grab;
+        int target = 0;
+        if (in(fftAreaMin, fftAreaMax) && !(toolsPanelVisible && in(toolsPanelMin, toolsPanelMax))) {
+            if (peakLineOn && showPeakLabels) {
+                const float y = fftAreaMax.y - ((peakLineDb - fftMin) * sf);
+                const float d = fabsf(mp.y - std::clamp<float>(y, fftAreaMin.y, fftAreaMax.y));
+                if (d <= bestD) { bestD = d; target = 1; }
+            }
+            for (int k = 0; k < 2; k++) {
+                if (!markerOn[k] || markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq) { continue; }
+                const float x = fftAreaMin.x + (float)(((markerFreq[k] - lowerFreq) / viewBandwidth) * (double)fftW);
+                const float d = fabsf(mp.x - x);
+                if (d <= bestD) { bestD = d; target = 2 + k; }
+            }
+            if (target != 0) { ImGui::SetMouseCursor(target == 1 ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW); }
+        }
+
+        if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { return false; }
+
+        for (const ToolBtn& b : toolBtns) {
+            if (!in(b.a, b.b)) { continue; }
+            switch (b.id) {
+            case 0: toolsOpen = !toolsOpen; break;
+            case 1:
+                peakLineOn = !peakLineOn;
+                if (peakLineOn && (peakLineDb < fftMin || peakLineDb > fftMax)) { peakLineDb = fftMin + (0.4f * (fftMax - fftMin)); }
+                saveToolsConfig();
+                break;
+            case 2:
+            case 4: {
+                const int k = (b.id == 2) ? 0 : 1;
+                markerOn[k] = !markerOn[k];
+                if (markerOn[k] && (markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq)) {
+                    markerFreq[k] = lowerFreq + ((k == 0 ? 0.4 : 0.6) * viewBandwidth);
+                }
+                break;
+            }
+            case 3:
+            case 5: {
+                const int k = (b.id == 3) ? 0 : 1;
+                double f;
+                if (strongestPeak(f)) {
+                    markerFreq[k] = f;
+                    markerOn[k] = true;
+                }
+                break;
+            }
+            }
+            return true;
+        }
+        if (toolsPanelVisible && in(toolsPanelMin, toolsPanelMax)) { return true; } // a click on the panel itself
+
+        if (target != 0) {
+            toolDrag = target;
+            applyDrag();
+            return true;
+        }
+        return false;
+    }
+
+    void WaterFall::drawOverlay(const float* shown, float scaleFactor, bool dataOK) {
+        (void)dataOK;
+        ImDrawList* dl = window->DrawList;
+        const float ui = style::uiScale;
+        const float lineH = ImGui::GetTextLineHeight();
+        const float fftW = std::max<float>(1.0f, fftAreaMax.x - fftAreaMin.x);
+        toolBtns.clear();
+        toolsPanelVisible = false;
+        if (viewBandwidth <= 0.0 || dataWidth < 2) { return; }
+
+        auto levelAt = [&](double f, float& out) {
+            if (shown == NULL || f < lowerFreq || f > upperFreq) { return false; }
+            const int idx = std::clamp<int>((int)(((f - lowerFreq) / viewBandwidth) * (double)dataWidth), 0, dataWidth - 1);
+            if (!(shown[idx] > -300.0f) || !std::isfinite(shown[idx])) { return false; }
+            out = shown[idx];
+            return true;
+        };
+
+        // 1. The level line for the peak labels
+        if (peakLineOn && showPeakLabels) {
+            const ImU32 col = IM_COL32(255, 215, 60, 235);
+            const float y = std::clamp<float>(fftAreaMax.y - ((peakLineDb - fftMin) * scaleFactor), fftAreaMin.y + 2.0f, fftAreaMax.y - 2.0f);
+            for (float x = fftAreaMin.x; x < fftAreaMax.x; x += 14.0f * ui) {
+                dl->AddLine(ImVec2(x, y), ImVec2(std::min<float>(x + 8.0f * ui, fftAreaMax.x), y), col, 1.5f * ui);
+            }
+            char t[48];
+            snprintf(t, sizeof(t), "labels above %.0f dB", peakLineDb);
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            dl->AddText(ImVec2(fftAreaMax.x - ts.x - (6.0f * ui), y - ts.y - (2.0f * ui)), col, t);
+        }
+
+        // 2. The markers
+        const ImU32 mcol[2] = { IM_COL32(90, 220, 255, 235), IM_COL32(255, 130, 225, 235) };
+        for (int k = 0; k < 2; k++) {
+            if (!markerOn[k] || markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq) { continue; }
+            const float x = fftAreaMin.x + (float)(((markerFreq[k] - lowerFreq) / viewBandwidth) * (double)fftW);
+            for (float y = fftAreaMin.y + 1.0f; y < fftAreaMax.y; y += 10.0f * ui) {
+                dl->AddLine(ImVec2(x, y), ImVec2(x, std::min<float>(y + 6.0f * ui, fftAreaMax.y)), mcol[k], 1.5f * ui);
+            }
+            dl->AddTriangleFilled(ImVec2(x - 6.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x + 6.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x, fftAreaMin.y + 10.0f * ui), mcol[k]);
+            char t1[64], t2[32];
+            snprintf(t1, sizeof(t1), "M%d  %s", k + 1, fmtFreqTool(markerFreq[k]).c_str());
+            float lv;
+            if (levelAt(markerFreq[k], lv)) { snprintf(t2, sizeof(t2), "%.1f dB", lv); }
+            else { t2[0] = 0; }
+            const ImVec2 s1 = ImGui::CalcTextSize(t1);
+            const float bw = std::max<float>(s1.x, ImGui::CalcTextSize(t2).x) + (8.0f * ui);
+            const float bx = (x + 8.0f * ui + bw < fftAreaMax.x) ? (x + (8.0f * ui)) : (x - (8.0f * ui) - bw);
+            const float by = fftAreaMin.y + (34.0f * ui) + ((float)k * ((2.0f * lineH) + (8.0f * ui)));
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + (2.0f * lineH) + (4.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
+            dl->AddText(ImVec2(bx + (4.0f * ui), by + (2.0f * ui)), mcol[k], t1);
+            dl->AddText(ImVec2(bx + (4.0f * ui), by + (2.0f * ui) + lineH), mcol[k], t2);
+        }
+
+        // 3. The difference between the markers (also when one of them is off screen)
+        if (markerOn[0] && markerOn[1]) {
+            char t[96];
+            const double df = markerFreq[1] - markerFreq[0];
+            float l0, l1;
+            if (levelAt(markerFreq[0], l0) && levelAt(markerFreq[1], l1)) { snprintf(t, sizeof(t), "M2 - M1:  %s   %+.1f dB", fmtFreqTool(df).c_str(), l1 - l0); }
+            else { snprintf(t, sizeof(t), "M2 - M1:  %s", fmtFreqTool(df).c_str()); }
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            const float cx = (fftAreaMin.x + fftAreaMax.x) / 2.0f;
+            dl->AddRectFilled(ImVec2(cx - (ts.x / 2.0f) - (6.0f * ui), fftAreaMin.y + (4.0f * ui)), ImVec2(cx + (ts.x / 2.0f) + (6.0f * ui), fftAreaMin.y + ts.y + (8.0f * ui)), IM_COL32(0, 0, 0, 190), 3.0f * ui);
+            dl->AddText(ImVec2(cx - (ts.x / 2.0f), fftAreaMin.y + (6.0f * ui)), IM_COL32(255, 255, 255, 240), t);
+        }
+
+        // 4. The collapsible panel at the top left of the graph
+        const ImVec2 mp = ImGui::GetMousePos();
+        auto drawBtn = [&](int id, ImVec2 a, ImVec2 b, const char* label, bool active) {
+            const bool hov = mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y;
+            const ImU32 fill = active ? IM_COL32(30, 115, 55, 235) : (hov ? IM_COL32(75, 75, 75, 235) : IM_COL32(42, 42, 42, 225));
+            dl->AddRectFilled(a, b, fill, 4.0f * ui);
+            dl->AddRect(a, b, IM_COL32(120, 120, 120, 255), 4.0f * ui);
+            const ImVec2 ts = ImGui::CalcTextSize(label);
+            dl->AddText(ImVec2(((a.x + b.x) - ts.x) / 2.0f, ((a.y + b.y) - ts.y) / 2.0f), IM_COL32(240, 240, 240, 255), label);
+            toolBtns.push_back({ a, b, id });
+        };
+        const float rh = 28.0f * ui;
+        const float gap = 4.0f * ui;
+        const float px = fftAreaMin.x + (58.0f * ui);
+        float py = fftAreaMin.y + (4.0f * ui);
+        drawBtn(0, ImVec2(px, py), ImVec2(px + (92.0f * ui), py + rh), toolsOpen ? "Tools ^" : "Tools v", toolsOpen);
+        if (toolsOpen) {
+            const float pw = 300.0f * ui;
+            const float top = py + rh + gap;
+            const float panelH = (3.0f * (rh + gap)) + (3.0f * (lineH + (2.0f * ui))) + gap;
+            dl->AddRectFilled(ImVec2(px, top), ImVec2(px + pw, top + panelH), IM_COL32(0, 0, 0, 175), 4.0f * ui);
+            toolsPanelMin = ImVec2(px, top);
+            toolsPanelMax = ImVec2(px + pw, top + panelH);
+            toolsPanelVisible = true;
+            float y = top + gap;
+            const float x0 = px + gap;
+            const float w = pw - (2.0f * gap);
+            char lab[64];
+            snprintf(lab, sizeof(lab), "Level line for labels: %s", peakLineOn ? "ON" : "OFF");
+            drawBtn(1, ImVec2(x0, y), ImVec2(x0 + w, y + rh), lab, peakLineOn);
+            y += rh + gap;
+            for (int k = 0; k < 2; k++) {
+                snprintf(lab, sizeof(lab), "Marker %d: %s", k + 1, markerOn[k] ? "ON" : "OFF");
+                drawBtn(2 + (2 * k), ImVec2(x0, y), ImVec2(x0 + (w * 0.58f), y + rh), lab, markerOn[k]);
+                drawBtn(3 + (2 * k), ImVec2(x0 + (w * 0.58f) + gap, y), ImVec2(x0 + w, y + rh), "To peak", false);
+                y += rh + gap;
+            }
+            // Readout
+            for (int k = 0; k < 2; k++) {
+                char t[96];
+                if (markerOn[k]) {
+                    float lv;
+                    if (levelAt(markerFreq[k], lv)) { snprintf(t, sizeof(t), "M%d  %s   %.1f dB", k + 1, fmtFreqTool(markerFreq[k]).c_str(), lv); }
+                    else { snprintf(t, sizeof(t), "M%d  %s   (off screen)", k + 1, fmtFreqTool(markerFreq[k]).c_str()); }
+                }
+                else { snprintf(t, sizeof(t), "M%d  off", k + 1); }
+                dl->AddText(ImVec2(x0 + (4.0f * ui), y), mcol[k], t);
+                y += lineH + (2.0f * ui);
+            }
+            char t[96];
+            if (markerOn[0] && markerOn[1]) { snprintf(t, sizeof(t), "M2 - M1  %s", fmtFreqTool(markerFreq[1] - markerFreq[0]).c_str()); }
+            else { snprintf(t, sizeof(t), "Turn both markers on to measure a difference"); }
+            dl->AddText(ImVec2(x0 + (4.0f * ui), y), IM_COL32(255, 255, 255, 235), t);
+            if (peakLineOn && !showPeakLabels) {
+                dl->AddText(ImVec2(x0 + (4.0f * ui), y + lineH + (2.0f * ui)), IM_COL32(255, 200, 80, 235), "Peak Labels are off (Display menu)");
+            }
+        }
+    }
+
     void WaterFall::drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor, bool rebuild) {
         const int n = dataWidth;
         if (n < 16 || data == NULL || noise == NULL || shown == NULL || viewBandwidth <= 0.0) { return; }
@@ -433,7 +702,9 @@ namespace ImGui {
                     while (j + 1 < n && data[j + 1] == data[i]) { j++; }
                     if (j + 1 < n && data[j + 1] < data[i]) {
                         const int c = (i + j) / 2;
-                        if ((data[i] - noise[c]) >= peakThresholdDb && shown[c] >= fftMin) {
+                        // With the level line on, a peak is labeled when it reaches the line (as it is seen on the graph)
+                        const bool reaches = peakLineOn ? (std::max<float>(data[i], shown[c]) >= peakLineDb) : ((data[i] - noise[c]) >= peakThresholdDb);
+                        if (reaches && shown[c] >= fftMin) {
                             if ((int)peakCands.size() >= kMaxPeakCands) { break; }
                             PeakCand pc;
                             pc.px = c;
@@ -750,6 +1021,71 @@ namespace ImGui {
         rfiVersion++;
     }
 
+    void WaterFall::setRfiProfile(const std::vector<float>& excessPow, double f0, double stepHz) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        if (excessPow.empty() || stepHz <= 0.0) {
+            rfiProfPrefix.clear();
+            rfiProfStep = 0.0;
+        }
+        else {
+            rfiProfPrefix.assign(excessPow.size() + 1, 0.0);
+            for (size_t i = 0; i < excessPow.size(); i++) { rfiProfPrefix[i + 1] = rfiProfPrefix[i] + (double)excessPow[i]; }
+            rfiProfF0 = f0;
+            rfiProfStep = stepHz;
+        }
+        rfiVersion++;
+    }
+
+    void WaterFall::clearRfiProfile() {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        rfiProfPrefix.clear();
+        rfiProfStep = 0.0;
+        rfiVersion++;
+    }
+
+    bool WaterFall::measureLevels(float& floorDb, float& peakDb) {
+        int w = 0;
+        float* d = acquireLatestFFT(w);
+        if (d == NULL) { return false; } // acquireLatestFFT has already released its lock in this case
+        std::vector<float> line(d, d + w);
+        releaseLatestFFT();
+        if (w < 16) { return false; }
+        if (subtractRfi) {
+            std::vector<float> tmp((size_t)w);
+            applyRfiSubtraction(line.data(), tmp.data(), w, rfiCurGain);
+            line.swap(tmp);
+        }
+        int ia = 0, ib = w;
+        if (windowMask && viewBandwidth > 0.0 && wholeBandwidth > 0.0) {
+            const double bandLow = centerFreq - (wholeBandwidth / 2.0);
+            const double sc = (double)w / viewBandwidth;
+            ia = std::clamp<int>((int)floor(((bandLow + ((double)windowLo * wholeBandwidth)) - lowerFreq) * sc), 0, w);
+            ib = std::clamp<int>((int)ceil(((bandLow + ((double)windowHi * wholeBandwidth)) - lowerFreq) * sc), 0, w);
+        }
+        std::vector<float> v;
+        v.reserve((size_t)std::max<int>(0, ib - ia));
+        for (int i = ia; i < ib; i++) {
+            if (line[i] > -300.0f && std::isfinite(line[i])) { v.push_back(line[i]); }
+        }
+        if (v.size() < 16) { return false; }
+        const size_t qf = v.size() / 4;
+        std::nth_element(v.begin(), v.begin() + (long)qf, v.end());
+        floorDb = v[qf];
+        const size_t qp = std::min<size_t>(v.size() - 1, (size_t)((double)v.size() * 0.995));
+        std::nth_element(v.begin(), v.begin() + (long)qp, v.end());
+        peakDb = v[qp];
+        return true;
+    }
+
+    void WaterFall::setRfiProfileStrength(float strength) {
+        strength = std::clamp<float>(strength, 0.0f, 1.0f);
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        if (strength != rfiProfStrength) {
+            rfiProfStrength = strength;
+            rfiVersion++; // the displayed spectrum has to be computed again
+        }
+    }
+
     // [RFI-SUB-BEGIN]
     // dst = src minus the recorded interference lines. A line is a narrow peak at a known frequency:
     //  - if the live peak there is not stronger than the recorded level + margin, it is replaced by a straight line between
@@ -758,11 +1094,39 @@ namespace ImGui {
     // Lines of the snapshot that are outside of the displayed range are skipped. Nothing is ever raised.
     void WaterFall::applyRfiSubtraction(const float* src, float* dst, int n, float curGain) {
         memcpy(dst, src, (size_t)n * sizeof(float));
+        std::vector<RfiLineW> rfiLocal; // a local copy: this function runs on the GUI thread and on the DSP thread
         float snapGain;
         {
             std::lock_guard<std::mutex> lck(rfiMtx);
             rfiLocal = rfiLinesW;
             snapGain = rfiGainW;
+
+            // [RFI-PROFILE-SUB-BEGIN]
+            // Broad interference first: in every pixel the recorded excess power (humps, raised noise) is taken away from the live
+            // power. Never below 10% of the live power, so a wrong estimate cannot dig holes. The narrow lines follow below.
+            if (n >= 16 && viewBandwidth > 0.0 && rfiProfStep > 0.0 && rfiProfStrength > 0.0f && rfiProfPrefix.size() > 1) {
+                const double pHz = viewBandwidth / (double)n;
+                const long N = (long)rfiProfPrefix.size() - 1;
+                const double gd = (snapGain >= 0.0f && curGain >= 0.0f) ? (double)(curGain - snapGain) : 0.0;
+                const double kSub = (double)rfiProfStrength * pow(10.0, gd / 10.0);
+                for (int i = 0; i < n; i++) {
+                    if (dst[i] < -300.0f) { continue; }
+                    const double fa = lowerFreq + ((double)i * pHz);
+                    const double ia = (fa - rfiProfF0) / rfiProfStep;
+                    const double ib = (fa + pHz - rfiProfF0) / rfiProfStep;
+                    if (ib <= 0.0 || ia >= (double)N) { continue; }
+                    long a = (long)floor(ia);
+                    long b = (long)ceil(ib);
+                    a = std::clamp<long>(a, 0, N - 1);
+                    b = std::clamp<long>(b, a + 1, N);
+                    const double ex = (rfiProfPrefix[(size_t)b] - rfiProfPrefix[(size_t)a]) / (double)(b - a);
+                    if (ex <= 0.0) { continue; }
+                    const double pl = pow(10.0, (double)dst[i] / 10.0);
+                    const double po = std::max<double>(pl - (kSub * ex), pl * 0.1);
+                    dst[i] = (float)(10.0 * log10(po));
+                }
+            }
+            // [RFI-PROFILE-SUB-END]
         }
         if (rfiLocal.empty() || n < 16 || viewBandwidth <= 0.0) { return; }
         const double pxHz = viewBandwidth / (double)n;
@@ -1220,14 +1584,22 @@ namespace ImGui {
         getViewBins(drawDataStart, drawDataSize);
         // TODO: Maybe put on the stack for faster alloc?
         float* tempData = new float[dataWidth];
+        std::vector<float> rfiTmp;
+        const bool subRfi = subtractRfi;
+        if (subRfi) { rfiTmp.resize((size_t)dataWidth); }
         float pixel;
         float dataRange = waterfallMax - waterfallMin;
         int count = std::min<float>(waterfallHeight, fftLines);
         if (rawFFTs != NULL && fftLines >= 0) {
             for (int i = 0; i < count; i++) {
                 doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[((i + currentFFTLine) % waterfallHeight) * rawFFTSize], tempData);
+                const float* wfSrc = tempData;
+                if (subRfi) {
+                    applyRfiSubtraction(tempData, rfiTmp.data(), dataWidth, rfiCurGain);
+                    wfSrc = rfiTmp.data();
+                }
                 for (int j = 0; j < dataWidth; j++) {
-                    pixel = (std::clamp<float>(tempData[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
+                    pixel = (std::clamp<float>(wfSrc[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
                     waterfallFb[(i * dataWidth) + j] = waterfallPallet[(int)(pixel * (WATERFALL_RESOLUTION - 1))];
                 }
             }
@@ -1460,7 +1832,8 @@ namespace ImGui {
         window->DrawList->AddRect(widgetPos, widgetEndPos, IM_COL32(50, 50, 50, 255), 0.0, 0, style::uiScale);
         window->DrawList->AddLine(ImVec2(widgetPos.x, freqAreaMax.y), ImVec2(widgetPos.x + widgetSize.x, freqAreaMax.y), IM_COL32(50, 50, 50, 255), style::uiScale);
 
-        if (!gui::mainWindow.lockWaterfallControls) {
+        const bool toolsBusy = processOverlayInputs();
+        if (!gui::mainWindow.lockWaterfallControls && !toolsBusy) {
             inputHandled = false;
             InputHandlerArgs args;
             args.fftRectMin = fftAreaMin;
@@ -1523,8 +1896,14 @@ namespace ImGui {
             memmove(&waterfallFb[dataWidth], waterfallFb, dataWidth * (waterfallHeight - 1) * sizeof(uint32_t));
             float pixel;
             float dataRange = waterfallMax - waterfallMin;
+            const float* wfLine = latestFFT;
+            if (subtractRfi) {
+                rfiWfTmp.resize((size_t)dataWidth);
+                applyRfiSubtraction(latestFFT, rfiWfTmp.data(), dataWidth, rfiCurGain);
+                wfLine = rfiWfTmp.data();
+            }
             for (int j = 0; j < dataWidth; j++) {
-                pixel = (std::clamp<float>(latestFFT[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
+                pixel = (std::clamp<float>(wfLine[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
                 int id = (int)(pixel * (WATERFALL_RESOLUTION - 1));
                 waterfallFb[j] = waterfallPallet[id];
             }

@@ -262,35 +262,64 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
     sigpath::vfoManager.setCenterOffset(name, _this->initComplete ? newOffset : offset);
 }
 
-// [FEATURE] Automatic Min/Max: once every half second the noise floor (median of the spectrum) is measured and the sliders
-// glide towards "floor - 6 dB ... floor + span", so that weak peaks and their waterfall tracks stay visible without touching
-// the sliders. The sliders drive the FFT and the waterfall at once.
+// [FEATURE] Automatic Min/Max. Four times a second the spectrum is measured as the person sees it (interference subtracted, only
+// inside the useful window when that is on): the noise floor and the strongest peaks. The sliders (they drive the FFT and the
+// waterfall at once) then glide, every frame, to "floor - 4 dB ... floor + span", where span follows the peaks: at least
+// autoRangeSpan, at most twice that, so that the tracks of strong and of weak peaks both stay distinguishable. The top rises fast
+// when a peak appears and falls slowly. When the person moves a slider by hand, the automatic mode waits for 3 seconds.
 void MainWindow::updateAutoRange() {
-    if (!autoRange) { return; }
-    static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last < std::chrono::milliseconds(500)) { return; }
-    last = now;
-    int w = 0;
-    float* d = gui::waterfall.acquireLatestFFT(w);
-    if (d == NULL) { return; } // acquireLatestFFT has already released its lock in this case
-    std::vector<float> v;
-    v.reserve((size_t)w);
-    for (int i = 0; i < w; i++) {
-        if (d[i] > -300.0f && std::isfinite(d[i])) { v.push_back(d[i]); }
+    using clock = std::chrono::steady_clock;
+    static clock::time_point lastTick = clock::now();
+    static clock::time_point lastMeasure = clock::now() - std::chrono::seconds(1);
+    static clock::time_point pauseUntil = clock::now();
+    static bool haveTarget = false, haveSet = false;
+    static float targetMin = 0.0f, targetMax = 0.0f, setMin = 0.0f, setMax = 0.0f;
+
+    const auto now = clock::now();
+    const float dt = std::min<float>(0.25f, std::chrono::duration<float>(now - lastTick).count());
+    lastTick = now;
+    if (!autoRange) { haveTarget = false; haveSet = false; return; }
+
+    // A slider that is not where this function left it was moved by hand
+    if (haveSet && (fabsf(fftMin - setMin) > 0.01f || fabsf(fftMax - setMax) > 0.01f)) {
+        pauseUntil = now + std::chrono::seconds(3);
     }
-    gui::waterfall.releaseLatestFFT();
-    if (v.size() < 16) { return; }
-    std::nth_element(v.begin(), v.begin() + (long)(v.size() / 2), v.end());
-    const float floorDb = v[v.size() / 2];
-    const float targetMin = std::clamp<float>(floorDb - 6.0f, -160.0f, -30.0f);
-    const float targetMax = std::clamp<float>(floorDb + autoRangeSpan, targetMin + 20.0f, 0.0f);
-    fftMin += 0.25f * (targetMin - fftMin);
-    fftMax += 0.25f * (targetMax - fftMax);
+    if (now < pauseUntil) {
+        setMin = fftMin;
+        setMax = fftMax;
+        haveSet = true;
+        return;
+    }
+
+    if (now - lastMeasure >= std::chrono::milliseconds(250)) {
+        lastMeasure = now;
+        float floorDb, peakDb;
+        if (gui::waterfall.measureLevels(floorDb, peakDb)) {
+            targetMin = std::clamp<float>(floorDb - 4.0f, -160.0f, -30.0f);
+            const float span = std::clamp<float>(peakDb - floorDb + 3.0f, autoRangeSpan, 2.0f * autoRangeSpan);
+            targetMax = std::clamp<float>(floorDb + span, targetMin + 20.0f, 0.0f);
+            haveTarget = true;
+        }
+    }
+    if (!haveTarget) { return; }
+
+    const float tauMin = 1.5f;
+    const float tauMax = (targetMax > fftMax) ? 0.4f : 3.0f;
+    fftMin += (targetMin - fftMin) * (1.0f - expf(-dt / tauMin));
+    fftMax += (targetMax - fftMax) * (1.0f - expf(-dt / tauMax));
+    setMin = fftMin;
+    setMax = fftMax;
+    haveSet = true;
+}
+
+const char* MainWindow::shiftSpeedLabel(int id) {
+    static const char* labels[shiftSpeedCount] = { "0.5 kHz/s", "1 kHz/s", "2 kHz/s", "5 kHz/s", "10 kHz/s", "25 kHz/s", "50 kHz/s", "100 kHz/s", "250 kHz/s", "500 kHz/s", "1 MHz/s" };
+    return labels[std::clamp<int>(id, 0, shiftSpeedCount - 1)];
 }
 
 void MainWindow::draw() {
     updateAutoRange();
+    onFrameStart.emit(true);
 
     // [FEATURE] Frame limiter: the UI is redrawn at the screen rate (60 FPS) all the time, which is a big part of the CPU
     // load on a phone. Limiting it to 30 FPS or less roughly halves that part.
@@ -446,6 +475,49 @@ void MainWindow::draw() {
             core::configManager.release(true);
         }
         ImGui::PopID();
+    }
+
+    // [FEATURE] Auto-shift buttons: back, "Auto" (a tap stops, holding it opens the menu of speeds) and forward
+    if (shiftAvailable) {
+        const ImVec4 on(0.15f, 0.5f, 0.2f, 1.0f);
+        const ImVec2 sb(34.0f * style::uiScale, btnSize.y + (10.0f * style::uiScale));
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(origY);
+        if (shiftDir < 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        if (ImGui::Button("<<##sdrpp_shift_back", sb)) { shiftDir = (shiftDir < 0) ? 0 : -1; shiftChanged = true; }
+        if (shiftDir < 0) { ImGui::PopStyleColor(); }
+
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(origY);
+        static bool longFired = false;
+        if (shiftDir != 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        const bool tapped = ImGui::Button("Auto##sdrpp_shift_menu", ImVec2(48.0f * style::uiScale, sb.y));
+        if (shiftDir != 0) { ImGui::PopStyleColor(); }
+        if (ImGui::IsItemActivated()) { longFired = false; }
+        if (ImGui::IsItemActive() && !longFired && ImGui::GetIO().MouseDownDuration[0] > 0.5f) {
+            longFired = true;
+            ImGui::OpenPopup("##sdrpp_shift_popup");
+        }
+        if (tapped && !longFired) { shiftDir = 0; shiftChanged = true; }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Tap: stop. Hold: speed menu"); }
+
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(origY);
+        if (shiftDir > 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        if (ImGui::Button(">>##sdrpp_shift_fwd", sb)) { shiftDir = (shiftDir > 0) ? 0 : 1; shiftChanged = true; }
+        if (shiftDir > 0) { ImGui::PopStyleColor(); }
+
+        if (ImGui::BeginPopup("##sdrpp_shift_popup")) {
+            ImGui::TextUnformatted("Auto shift speed");
+            ImGui::Separator();
+            for (int i = 0; i < shiftSpeedCount; i++) {
+                if (ImGui::Selectable(shiftSpeedLabel(i), shiftSpeedId == i)) { shiftSpeedId = i; shiftChanged = true; }
+            }
+            ImGui::Separator();
+            if (ImGui::Selectable("Moves the whole scale", shiftMode == 0)) { shiftMode = 0; shiftChanged = true; }
+            if (ImGui::Selectable("Moves only the tuned frequency", shiftMode == 1)) { shiftMode = 1; shiftChanged = true; }
+            ImGui::EndPopup();
+        }
     }
 
     ImGui::SameLine();

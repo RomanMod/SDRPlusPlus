@@ -19,6 +19,8 @@
 #include <numeric>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -219,9 +221,11 @@ struct Settings {
     float autoRangeSpan = 35.0f;
     int driftSpeedId = 4;     // auto tune: index in driftRates
     bool driftBounce = false; // auto tune: turn around at the ends of the sweep range
+    int driftMode = 0;        // auto tune: 0 = the whole scale moves (receiver center), 1 = only the tuned frequency moves
     bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
+    float rfiStrength = 1.0f; // how much of the broad interference (humps, raised noise) of the snapshot is subtracted on the graph, 0..1
     int passes = 1; // sweeps in alternating directions (up, down, up...); the results of the passes are combined
     bool verify = true; // re-measure every candidate at two tuning offsets (drops spurs / mis-placed peaks, refines the frequency)
     int dwellMs = 500;
@@ -243,7 +247,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -260,7 +264,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -268,7 +272,9 @@ struct Settings {
         dongle = std::clamp<int>(dongle, 0, 2);
         passes = std::clamp<int>(passes, 1, 5);
         driftSpeedId = std::clamp<int>(driftSpeedId, 0, 10);
+        driftMode = std::clamp<int>(driftMode, 0, 1);
         rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
+        rfiStrength = std::clamp<float>(rfiStrength, 0.0f, 1.0f);
         winLo = std::clamp<float>(winLo, 0.0f, 0.90f);
         winHi = std::clamp<float>(winHi, winLo + 0.05f, 1.0f);
         autoRangeSpan = std::clamp<float>(autoRangeSpan, 15.0f, 60.0f);
@@ -293,6 +299,7 @@ public:
         config.release();
         loadHistory();
         loadRfi();
+        loadRfiProfile();
         pushRfiToWaterfall();
         applyRfiGraph();
         applyViewHelpers();
@@ -306,15 +313,19 @@ public:
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
 
-        // The smooth auto tune runs on every frame of the waterfall, also while the menu is closed
-        inputHandler.ctx = this;
-        inputHandler.handler = driftInput;
-        gui::waterfall.onInputProcess.bindHandler(&inputHandler);
+        // The smooth auto tune runs on every frame of the main window, also while the menu is closed or the waterfall controls are
+        // locked; its quick buttons are next to the frequency display
+        frameHandler.ctx = this;
+        frameHandler.handler = driftFrame;
+        gui::mainWindow.onFrameStart.bindHandler(&frameHandler);
+        gui::mainWindow.shiftAvailable = true;
     }
 
     ~BandRankerModule() {
         gui::menu.removeEntry(name);
-        gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
+        gui::mainWindow.onFrameStart.unbindHandler(&frameHandler);
+        gui::mainWindow.shiftAvailable = false;
+        gui::mainWindow.shiftDir = 0;
         stopAndJoin();
         saveCurrent();
         gui::waterfall.subtractRfi = false; // the module is going away: the graph is back to normal
@@ -345,9 +356,30 @@ private:
         return rates[std::clamp<int>(id, 0, 10)]; // Hz per second
     }
 
-    static void driftInput(ImGui::WaterFall::InputHandlerArgs args, void* ctx) {
-        (void)args;
+    static void driftFrame(bool, void* ctx) {
         ((BandRankerModule*)ctx)->driftTick();
+    }
+
+    // The quick buttons of the main window and this menu show and change the same state
+    void syncShift() {
+        auto& mw = gui::mainWindow;
+        if (mw.shiftChanged) {
+            mw.shiftChanged = false;
+            const bool settingsChanged = (st.driftSpeedId != mw.shiftSpeedId) || (st.driftMode != mw.shiftMode);
+            st.driftSpeedId = std::clamp<int>(mw.shiftSpeedId, 0, 10);
+            st.driftMode = std::clamp<int>(mw.shiftMode, 0, 1);
+            if (mw.shiftDir != driftDir) {
+                if (mw.shiftDir == 0) { driftDir = 0; }
+                else { startDrift(mw.shiftDir); }
+            }
+            else if (settingsChanged && driftDir != 0) { startDrift(driftDir); } // continue from the current position with the new mode
+            if (settingsChanged) { saveCurrent(); }
+        }
+        else {
+            mw.shiftSpeedId = st.driftSpeedId;
+            mw.shiftMode = st.driftMode;
+        }
+        mw.shiftDir = driftDir;
     }
 
     // Current tuned frequency (VFO), 0 if there is none
@@ -358,27 +390,47 @@ private:
         return true;
     }
 
+    // Mode 0 moves the center of the receiver, so the whole frequency scale (and the waterfall with it) glides along and the
+    // tuned VFO rides with it at the same offset. Mode 1 moves only the tuned frequency inside the captured band.
+    static bool centerFrequency(double& freq) {
+        freq = gui::waterfall.getCenterFrequency();
+        return true;
+    }
+
+    bool driftPosition(double& freq) const {
+        return (st.driftMode == 0) ? centerFrequency(freq) : currentTuned(freq);
+    }
+
     void startDrift(int dir) {
         double f;
-        if (!currentTuned(f)) { return; }
+        if (!driftPosition(f)) { return; }
         driftFreq = f;
+        driftApplied = f;
         driftLastTime = ImGui::GetTime();
+        driftLastApply = 0.0;
         driftDir = dir;
     }
 
     void driftTick() {
+        syncShift();
         if (driftDir == 0) { return; }
         if (running) { driftDir = 0; return; } // a sweep retunes the receiver by itself
         double actual;
-        if (!currentTuned(actual)) { driftDir = 0; return; }
+        if (!driftPosition(actual)) { driftDir = 0; return; }
         const double now = ImGui::GetTime();
         double dt = now - driftLastTime;
         driftLastTime = now;
         if (dt <= 0.0) { return; }
         dt = std::min<double>(dt, 0.1);
         const double rate = driftRate(st.driftSpeedId);
-        // The user tuned somewhere else in the meantime (frequency digits, a list, a click): continue from there
-        if (fabs(actual - driftFreq) > std::max<double>(300.0, 5.0 * rate * dt)) { driftFreq = actual; }
+        if (st.driftMode == 0) {
+            // Nobody else moves the center while we drift: if it is not where we put it, the user tuned (digits, dragging the scale)
+            if (fabs(actual - driftApplied) > 1.5) { driftFreq = actual; driftApplied = actual; }
+        }
+        else if (fabs(actual - driftFreq) > std::max<double>(300.0, 5.0 * rate * dt)) {
+            // The user tuned somewhere else in the meantime (frequency digits, a list, a click): continue from there
+            driftFreq = actual;
+        }
         driftFreq += (double)driftDir * rate * dt;
         if (st.driftBounce && st.stopFreq > st.startFreq) {
             if (driftFreq >= st.stopFreq) { driftFreq = st.stopFreq; driftDir = -1; }
@@ -386,13 +438,25 @@ private:
         }
         if (driftFreq <= 0.0) { driftFreq = 0.0; driftDir = 0; }
         const double target = round(driftFreq);
-        if (fabs(target - actual) >= 1.0) { tuner::normalTuning(gui::waterfall.selectedVFO, target); }
+        if (st.driftMode == 0) {
+            // The hardware is retuned at most 25 times per second; between the steps the scale holds still (a step is 1 Hz to a few kHz)
+            if (fabs(target - actual) < 1.0 || (now - driftLastApply) < 0.04) { return; }
+            driftLastApply = now;
+            driftApplied = target;
+            gui::waterfall.setCenterFrequency(target);
+            gui::waterfall.centerFreqMoved = true; // the main window retunes the source, updates the frequency display and the config
+        }
+        else if (fabs(target - actual) >= 1.0) {
+            tuner::normalTuning(gui::waterfall.selectedVFO, target);
+        }
     }
 
+    double driftApplied = 0.0;   // the center frequency we set last (mode 0)
+    double driftLastApply = 0.0;
     int driftDir = 0; // -1 back, 0 stopped, +1 forward
     double driftFreq = 0.0;
     double driftLastTime = 0.0;
-    EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
+    EventHandler<bool> frameHandler;
 
     // ----------------------------------------------- interference snapshot
     // The phone itself radiates narrow lines (switching supplies, the screen, USB). A sweep recorded WITHOUT the antenna
@@ -409,6 +473,155 @@ private:
     };
     RfiSnap rfi;
     std::mutex rfiMtx;
+
+    // [RFI-PROFILE-BEGIN]
+    // Besides the narrow lines the snapshot keeps a coarse profile of the whole recorded spectrum (humps, raised noise). It is
+    // stored in 2 kHz (or 2 cells) bins as dB x 10; the thin lines are removed from it by a median, they have their own list.
+    struct RfiProfile {
+        double f0 = 0.0;
+        double step = 0.0;
+        std::vector<int16_t> db10; // INT16_MIN = no data in this bin
+    };
+    RfiProfile rfiProf; // guarded by rfiMtx
+
+    static RfiProfile makeProfile(const std::vector<float>& level, double f0, double cellHz) {
+        RfiProfile p;
+        const size_t nc = level.size();
+        if (nc < 8 || cellHz <= 0.0) { return p; }
+        p.f0 = f0;
+        p.step = std::max<double>(2000.0, 2.0 * cellHz);
+        const size_t nb = (size_t)ceil(((double)nc * cellHz) / p.step);
+        std::vector<float> coarse(nb, NAN);
+        std::vector<float> v;
+        for (size_t b = 0; b < nb; b++) {
+            const size_t a = (size_t)floor((double)b * p.step / cellHz);
+            const size_t e = std::min<size_t>(nc, (size_t)ceil((double)(b + 1) * p.step / cellHz));
+            v.clear();
+            for (size_t i = a; i < e; i++) {
+                if (level[i] > -500.0f) { v.push_back(level[i]); }
+            }
+            if (v.empty()) { continue; }
+            std::nth_element(v.begin(), v.begin() + (long)(v.size() / 2), v.end());
+            coarse[b] = v[v.size() / 2];
+        }
+        p.db10.assign(nb, INT16_MIN);
+        for (size_t b = 0; b < nb; b++) {
+            if (std::isnan(coarse[b])) { continue; }
+            float t[3];
+            int c = 0;
+            if (b > 0 && !std::isnan(coarse[b - 1])) { t[c++] = coarse[b - 1]; }
+            t[c++] = coarse[b];
+            if (b + 1 < nb && !std::isnan(coarse[b + 1])) { t[c++] = coarse[b + 1]; }
+            std::sort(t, t + c);
+            const float m = t[c / 2]; // running median of up to 3 bins: one-bin lines disappear
+            p.db10[b] = (int16_t)std::clamp<long>(lrintf(m * 10.0f), -32000, 32000);
+        }
+        return p;
+    }
+
+    // Union of two profiles with the same step; where both have data the higher value is kept
+    static void mergeProfile(RfiProfile& dst, const RfiProfile& add) {
+        const double e0 = std::min<double>(dst.f0, add.f0);
+        const double e1 = std::max<double>(dst.f0 + (dst.step * (double)dst.db10.size()), add.f0 + (add.step * (double)add.db10.size()));
+        const long n = (long)ceil((e1 - e0) / dst.step);
+        if (n <= 0) { return; }
+        RfiProfile out;
+        out.f0 = e0;
+        out.step = dst.step;
+        out.db10.assign((size_t)n, INT16_MIN);
+        auto put = [&](const RfiProfile& src) {
+            const long off = lround((src.f0 - e0) / out.step);
+            for (size_t i = 0; i < src.db10.size(); i++) {
+                const long k = off + (long)i;
+                if (k < 0 || k >= n || src.db10[i] == INT16_MIN) { continue; }
+                if (out.db10[(size_t)k] == INT16_MIN || src.db10[i] > out.db10[(size_t)k]) { out.db10[(size_t)k] = src.db10[i]; }
+            }
+        };
+        put(dst);
+        put(add);
+        dst = out;
+    }
+
+    // Linear power by which every bin stands above the noise floor of its surroundings. The floor is the 15th percentile of
+    // blocks of about 4 MHz, joined linearly between the block centers, plus 1 dB so that the scatter of the estimate itself is
+    // not taken for interference. What is wider than the block is taken for the floor.
+    static std::vector<float> excessFromProfile(const RfiProfile& p) {
+        const size_t N = p.db10.size();
+        std::vector<float> out(N, 0.0f);
+        if (N == 0 || p.step <= 0.0) { return out; }
+        const size_t blk = std::max<size_t>(8, (size_t)ceil(4.0e6 / p.step));
+        const size_t nb = (N + blk - 1) / blk;
+        std::vector<float> fl(nb, NAN);
+        std::vector<float> v;
+        for (size_t b = 0; b < nb; b++) {
+            v.clear();
+            for (size_t i = b * blk; i < std::min<size_t>(N, (b + 1) * blk); i++) {
+                if (p.db10[i] != INT16_MIN) { v.push_back((float)p.db10[i] / 10.0f); }
+            }
+            if (v.size() < 4) { continue; }
+            const size_t q = (size_t)((float)v.size() * 0.15f);
+            std::nth_element(v.begin(), v.begin() + (long)q, v.end());
+            fl[b] = v[q];
+        }
+        for (size_t i = 0; i < N; i++) {
+            if (p.db10[i] == INT16_MIN) { continue; }
+            const double pos = (((double)i + 0.5) / (double)blk) - 0.5;
+            long b0 = (long)floor(pos);
+            const double t = pos - (double)b0;
+            long b1 = b0 + 1;
+            b0 = std::clamp<long>(b0, 0, (long)nb - 1);
+            b1 = std::clamp<long>(b1, 0, (long)nb - 1);
+            const float f0v = fl[(size_t)b0], f1v = fl[(size_t)b1];
+            float floorDb;
+            if (!std::isnan(f0v) && !std::isnan(f1v)) { floorDb = (float)((f0v * (1.0 - t)) + (f1v * t)); }
+            else if (!std::isnan(f0v)) { floorDb = f0v; }
+            else if (!std::isnan(f1v)) { floorDb = f1v; }
+            else { continue; }
+            const double pl = pow(10.0, ((double)p.db10[i] / 10.0) / 10.0);
+            const double pf = pow(10.0, ((double)floorDb + 1.0) / 10.0);
+            if (pl > pf) { out[i] = (float)(pl - pf); }
+        }
+        return out;
+    }
+    // [RFI-PROFILE-END]
+
+    static std::string rfiProfilePath() { return (std::string)core::args["root"] + "/band_ranker_rfi_profile.bin"; }
+
+    void loadRfiProfile() {
+        RfiProfile n;
+        FILE* f = fopen(rfiProfilePath().c_str(), "rb");
+        if (f == NULL) { return; }
+        char magic[4] = { 0, 0, 0, 0 };
+        uint32_t cnt = 0;
+        bool ok = (fread(magic, 1, 4, f) == 4) && (memcmp(magic, "BRP1", 4) == 0) && (fread(&n.f0, sizeof(double), 1, f) == 1) &&
+                  (fread(&n.step, sizeof(double), 1, f) == 1) && (fread(&cnt, sizeof(uint32_t), 1, f) == 1) && (cnt > 0) && (cnt <= 5000000) && (n.step > 0.0);
+        if (ok) {
+            n.db10.resize(cnt);
+            ok = (fread(n.db10.data(), sizeof(int16_t), cnt, f) == cnt);
+        }
+        fclose(f);
+        if (!ok) { return; }
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        rfiProf = n;
+    }
+
+    void saveRfiProfile() {
+        RfiProfile c;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            c = rfiProf;
+        }
+        if (c.db10.empty() || c.step <= 0.0) { remove(rfiProfilePath().c_str()); return; }
+        FILE* f = fopen(rfiProfilePath().c_str(), "wb");
+        if (f == NULL) { return; }
+        const uint32_t cnt = (uint32_t)c.db10.size();
+        fwrite("BRP1", 1, 4, f);
+        fwrite(&c.f0, sizeof(double), 1, f);
+        fwrite(&c.step, sizeof(double), 1, f);
+        fwrite(&cnt, sizeof(uint32_t), 1, f);
+        fwrite(c.db10.data(), sizeof(int16_t), cnt, f);
+        fclose(f);
+    }
     bool rfiRecord = false;  // the next sweep records the snapshot instead of a normal result
     bool rfiMerge = false;
     bool confirmRfi = false;
@@ -473,6 +686,13 @@ private:
             f1 = rfi.f1;
         }
         gui::waterfall.setRfiSnapshot(v, g, f0, f1);
+        RfiProfile pc;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            pc = rfiProf;
+        }
+        if (pc.step > 0.0 && !pc.db10.empty()) { gui::waterfall.setRfiProfile(excessFromProfile(pc), pc.f0, pc.step); }
+        else { gui::waterfall.clearRfiProfile(); }
     }
 
     // Hands the display helpers (useful window, automatic Min/Max) to the waterfall and the main window. Cheap, called every frame.
@@ -488,9 +708,10 @@ private:
         bool have;
         {
             std::lock_guard<std::mutex> lck(rfiMtx);
-            have = !rfi.lines.empty();
+            have = !rfi.lines.empty() || !rfiProf.db10.empty();
         }
         gui::waterfall.rfiMarginDb = st.rfiMarginDb;
+        gui::waterfall.setRfiProfileStrength(st.rfiStrength);
         gui::waterfall.subtractRfi = st.rfiGraph && have;
     }
 
@@ -532,14 +753,29 @@ private:
         return out;
     }
 
+    // [FEATURE] The sweep trusts only the "useful window" of every capture: the part from winLo to winHi (fractions of the bandwidth,
+    // 0 = the lowest frequency of the capture). It does not have to be symmetric: its center is offset from the tuned center.
+    static double usableWidth(const Settings& S, double BW) { return std::max<double>(1000.0, (double)(S.winHi - S.winLo) * BW); }
+    static double usableOffset(const Settings& S, double BW) { return (0.5 * (double)(S.winLo + S.winHi) - 0.5) * BW; }
+
+    // Distance between two neighbouring windows. With skipDC the DC spike of one capture has to lie inside the next window, otherwise
+    // the windows just touch (or overlap by the skipped width when the spike sits right at an edge).
+    static double windowStep(const Settings& S, double U, double off, double skip, double minStep) {
+        if (!S.skipDC) { return U; }
+        if (fabs(off) >= (U / 2.0) + skip) { return U; } // the spike is outside the window
+        const double cover = (U / 2.0) - fabs(off) - skip;
+        if (cover > 0.0) { return std::max<double>(cover, minStep); }
+        return std::max<double>(U - (2.0 * skip), minStep);
+    }
+
     // Rough duration of one run, from the current sample rate (0 if unknown)
     double estimateSeconds(const Settings& S) {
         const double BW = gui::waterfall.getBandwidth();
         if (BW <= 0.0 || S.stopFreq <= S.startFreq) { return 0.0; }
-        const double usable = BW * 0.8;
+        const double usable = usableWidth(S, BW);
         int steps = 1;
         if ((S.stopFreq - S.startFreq) > usable) {
-            const double step = S.skipDC ? std::max<double>((usable / 2.0) - dcSkipHz, 1000.0) : usable;
+            const double step = windowStep(S, usable, usableOffset(S, BW), dcSkipHz, 1000.0);
             steps = std::max<int>(2, (int)ceil(((S.stopFreq - S.startFreq) - usable) / step) + 1);
         }
         double t = (double)S.passes * (double)steps * ((double)(S.settleMs + S.dwellMs) / 1000.0 + 0.15);
@@ -808,7 +1044,10 @@ private:
         }
 
         if (ImGui::CollapsingHeader("Auto tune (smooth drift)##br_hdrift")) {
-            ImGui::TextWrapped("The tuned frequency moves by itself, smoothly. Pick a speed, then Forward or Back. Tune by hand at any time: the drift continues from there.");
+            ImGui::TextWrapped("The frequency scale moves by itself, smoothly. Pick a speed, then Forward or Back. Tune by hand at any time: the drift continues from there.");
+            ImGui::LeftLabel("Moves");
+            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+            ch |= ImGui::Combo("##br_dmode", &st.driftMode, "Whole scale (receiver center)\0" "Tuned frequency only\0");
             ImGui::LeftLabel("Speed");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             ch |= ImGui::Combo("##br_dspeed", &st.driftSpeedId, "0.5 kHz/s\0" "1 kHz/s\0" "2 kHz/s\0" "5 kHz/s\0" "10 kHz/s\0" "25 kHz/s\0" "50 kHz/s\0" "100 kHz/s\0" "250 kHz/s\0" "500 kHz/s\0" "1 MHz/s\0");
@@ -825,7 +1064,7 @@ private:
             if (ImGui::Button("Forward >>##br_dfwd", ImVec2(bw3, 0))) { _this->startDrift(1); }
             if (dir > 0) { ImGui::PopStyleColor(); }
             double cur = 0.0;
-            if (!currentTuned(cur)) { ImGui::TextUnformatted("No tuned frequency (no VFO)."); }
+            if (!_this->driftPosition(cur)) { ImGui::TextUnformatted("No tuned frequency (no VFO)."); }
             else if (dir == 0) { ImGui::Text("Stopped at %.4f MHz", cur / 1e6); }
             else { ImGui::Text("%s at %.1f kHz/s: %.4f MHz", dir > 0 ? "Forward" : "Back", driftRate(st.driftSpeedId) / 1000.0, cur / 1e6); }
         }
@@ -837,9 +1076,29 @@ private:
                 std::lock_guard<std::mutex> lck(_this->rfiMtx);
                 snap = _this->rfi;
             }
+            size_t profBins = 0;
+            double profF0 = 0.0, profF1 = 0.0;
+            {
+                std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                profBins = _this->rfiProf.db10.size();
+                profF0 = _this->rfiProf.f0;
+                profF1 = profF0 + (_this->rfiProf.step * (double)profBins);
+            }
             if (snap.lines.empty()) { ImGui::TextUnformatted("Snapshot: none"); }
             else {
                 ImGui::TextWrapped("Snapshot: %d lines, %.3f-%.3f MHz, gain %.1f dB, %s", (int)snap.lines.size(), snap.f0 / 1e6, snap.f1 / 1e6, snap.gain, fmtTime(snap.t, "%Y-%m-%d %H:%M").c_str());
+                if (profBins > 0) { ImGui::TextWrapped("Broad profile (humps, noise): %.3f-%.3f MHz", profF0 / 1e6, profF1 / 1e6); }
+                else { ImGui::TextWrapped("No broad profile in this snapshot (recorded with an older version): record it again to remove humps and noise too."); }
+            }
+            if (profBins > 0) {
+                int pct = (int)lroundf(st.rfiStrength * 100.0f);
+                ImGui::LeftLabel("Humps and noise (%)");
+                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                if (ImGui::SliderInt("##br_rfistr", &pct, 0, 100)) {
+                    st.rfiStrength = (float)pct / 100.0f;
+                    _this->applyRfiGraph();
+                    ch = true;
+                }
             }
             ch |= ImGui::Checkbox("Ignore the recorded interference in sweeps##br_rfi", &st.rfiIgnore);
             ImGui::LeftLabel("Margin (dB)");
@@ -859,12 +1118,14 @@ private:
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel##br_rfino", ImVec2(w * 0.48f, 0))) { _this->confirmRfi = false; }
             }
-            if (!snap.lines.empty() && ImGui::Button("Delete the snapshot##br_rfidel", ImVec2(w, 0))) {
+            if ((!snap.lines.empty() || profBins > 0) && ImGui::Button("Delete the snapshot##br_rfidel", ImVec2(w, 0))) {
                 {
                     std::lock_guard<std::mutex> lck(_this->rfiMtx);
                     _this->rfi = RfiSnap();
+                    _this->rfiProf = RfiProfile();
                 }
                 _this->saveRfi();
+                _this->saveRfiProfile();
                 _this->pushRfiToWaterfall();
                 _this->applyRfiGraph();
             }
@@ -953,9 +1214,10 @@ private:
             bool have;
             {
                 std::lock_guard<std::mutex> lck(_this->rfiMtx);
-                have = !_this->rfi.lines.empty();
+                have = !_this->rfi.lines.empty() || !_this->rfiProf.db10.empty();
             }
             gui::waterfall.rfiMarginDb = st.rfiMarginDb;
+            gui::waterfall.setRfiProfileStrength(st.rfiStrength);
             if (!have) {
                 ImGui::TextWrapped("Graph: no interference snapshot yet (see Interference of the phone).");
             }
@@ -1004,7 +1266,8 @@ private:
                     if (st.winLo > st.winHi - 0.05f) { st.winLo = st.winHi - 0.05f; }
                     ch = true;
                 }
-                ImGui::LeftLabel("Auto span (dB)");
+                ImGui::TextWrapped("The sweep trusts only this window of every capture: the receiver is tuned so that the windows cover the range.");
+                ImGui::LeftLabel("Auto span min (dB)");
                 ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
                 ch |= ImGui::SliderFloat("##br_aspan", &st.autoRangeSpan, 15.0f, 60.0f, "%.0f");
                 ImGui::TextWrapped("The window is a part of the receiver band: 0%% is the lowest frequency of the capture, 100%% the highest. Outside of it the graph and the waterfall are covered.");
@@ -2190,15 +2453,16 @@ private:
 
         const float origGain = rtlGetGain();
         const double origCenter = gui::waterfall.getCenterFrequency();
-        const double usable = BW * 0.8;
         const Settings S = st;
+        const double usable = usableWidth(S, BW);
+        const double wOff = usableOffset(S, BW); // the useful window is centered at the tuned center + wOff
 
         std::vector<double> centers;
-        if ((S.stopFreq - S.startFreq) <= usable) { centers.push_back(0.5 * (S.startFreq + S.stopFreq)); }
+        if ((S.stopFreq - S.startFreq) <= usable) { centers.push_back(0.5 * (S.startFreq + S.stopFreq) - wOff); }
         else {
-            centers.push_back(S.startFreq + (usable / 2.0));
-            centers.push_back(0.5 * (S.startFreq + S.stopFreq));
-            centers.push_back(S.stopFreq - (usable / 2.0));
+            centers.push_back(S.startFreq + (usable / 2.0) - wOff);
+            centers.push_back(0.5 * (S.startFreq + S.stopFreq) - wOff);
+            centers.push_back(S.stopFreq - (usable / 2.0) - wOff);
         }
 
         // Test gains about 5 dB apart
@@ -2346,20 +2610,21 @@ private:
             stopReq = true;
             return;
         }
-        const double usable = BW * 0.8;
+        const double usable = usableWidth(S, BW);
+        const double wOff = usableOffset(S, BW); // the useful window is centered at the tuned center + wOff
         const double skip = S.skipDC ? dcSkipHz : 0.0;
 
-        std::vector<double> centers;
+        std::vector<double> centers; // tuned centers: the windows are placed over the range, the receiver sits wOff lower
         if ((f1 - f0) <= usable) {
-            centers.push_back(0.5 * (f0 + f1));
+            centers.push_back(0.5 * (f0 + f1) - wOff);
         }
         else {
             const double first = f0 + (usable / 2.0);
             const double last = f1 - (usable / 2.0);
-            const double step = S.skipDC ? std::max<double>((usable / 2.0) - skip, cellHz) : usable;
+            const double step = windowStep(S, usable, wOff, skip, cellHz);
             const int n = std::max<int>(2, (int)ceil((last - first) / step) + 1);
             for (int i = 0; i < n; i++) {
-                centers.push_back(first + ((last - first) * (double)i / (double)(n - 1)));
+                centers.push_back(first + ((last - first) * (double)i / (double)(n - 1)) - wOff);
             }
         }
 
@@ -2390,8 +2655,8 @@ private:
             tuneTo(c);
             if (!sleepMs(S.settleMs)) { break; }
 
-            const double uLo = std::max<double>(f0, c - (usable / 2.0));
-            const double uHi = std::min<double>(f1, c + (usable / 2.0));
+            const double uLo = std::max<double>(f0, c + wOff - (usable / 2.0));
+            const double uHi = std::min<double>(f1, c + wOff + (usable / 2.0));
             const int cA = std::clamp<int>((int)floor((uLo - f0) / cellHz), 0, nCells);
             const int cB = std::clamp<int>((int)ceil((uHi - f0) / cellHz), 0, nCells);
             const int cn = cB - cA;
@@ -2510,8 +2775,15 @@ private:
                     }
                 }
                 rfi = n;
+                // The coarse profile of the same recording (humps, raised noise)
+                RfiProfile np = makeProfile(level, f0, cellHz);
+                if (!np.db10.empty()) {
+                    if (mergeRfi && !rfiProf.db10.empty() && fabs(rfiProf.step - np.step) < 1e-6) { mergeProfile(rfiProf, np); }
+                    else { rfiProf = np; }
+                }
             }
             saveRfi();
+            saveRfiProfile();
             pushRfiToWaterfall();
             applyRfiGraph();
             if (perStepDS && rtl && rtlGetDS() != origDS) { rtlSetDS(origDS); }

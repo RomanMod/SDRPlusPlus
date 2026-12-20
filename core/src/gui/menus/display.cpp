@@ -124,6 +124,8 @@ namespace displaymenu {
         peakThresholdDb = std::clamp<int>(peakThresholdDb, 3, 60);
         gui::waterfall.showPeakLabels = showPeakLabels;
         gui::waterfall.peakThresholdDb = (float)peakThresholdDb;
+        if (core::configManager.conf.contains("peakLineOn")) { gui::waterfall.peakLineOn = core::configManager.conf["peakLineOn"]; }
+        if (core::configManager.conf.contains("peakLineDb")) { gui::waterfall.peakLineDb = std::clamp<float>((float)core::configManager.conf["peakLineDb"], -200.0f, 50.0f); }
         gui::waterfall.normalizeSpectrum = normalizeSpectrum;
 
         // [FEATURE] Debug log file and frame limiter

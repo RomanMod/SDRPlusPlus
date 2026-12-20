@@ -194,6 +194,17 @@ namespace ImGui {
         float rfiMarginDb = 6.0f; // a line that is not stronger than the recorded level + margin is removed completely
         void setRfiSnapshot(const std::vector<RfiLineW>& lines, float gainDb, double f0, double f1);
 
+        // [FEATURE] Broad interference (humps, raised noise): besides the narrow lines the snapshot has a coarse profile. excessPow[i]
+        // is the LINEAR power by which the recorded spectrum stands above its own noise floor in the bin [f0 + i*stepHz, +stepHz).
+        // With subtractRfi on, strength * excess (corrected for a different tuner gain) is subtracted from the live power.
+        void setRfiProfile(const std::vector<float>& excessPow, double f0, double stepHz);
+        void clearRfiProfile();
+        void setRfiProfileStrength(float strength); // 0..1, 0 = the profile is not used
+
+        // [FEATURE] Levels of the spectrum as the person sees it (interference subtracted, only inside the useful window when that
+        // is on) for the automatic Min/Max: the noise floor (25th percentile) and the strongest peaks (99.5th percentile).
+        bool measureLevels(float& floorDb, float& peakDb);
+
         // [FEATURE] Mirror images are not mirrored about the displayed center but about a point a few kHz below it. The offset
         // is learned the first time an image is recognised (center moved) and then used to flag images in a still picture.
         double imageAxisOffset = 0.0; // Hz, the mirror axis is at (center - imageAxisOffset)
@@ -203,6 +214,14 @@ namespace ImGui {
         // [FEATURE] Peak labels (frequency + level above FFT peaks)
         bool showPeakLabels = true;
         float peakThresholdDb = 12.0f; // Minimum height of a peak above the local noise floor
+
+        // [FEATURE] Tools over the graph (a collapsible panel at its top left): a level line that can be dragged up and down - with it
+        // on only the peaks that reach peakLineDb get a label - and two markers that show a frequency and the difference between them.
+        bool peakLineOn = false;
+        float peakLineDb = -60.0f;
+        bool markerOn[2] = { false, false };
+        double markerFreq[2] = { 0.0, 0.0 };
+        bool toolsOpen = false;
 
         // [FEATURE] Spectrum normalization (flattens the noise floor of the displayed FFT)
         bool normalizeSpectrum = false;
@@ -283,6 +302,22 @@ namespace ImGui {
         bool computeNoiseProfile(const float* src, float* out, int n);
         // [FEATURE] Peak search + labels
         void drawPeakLabels(const float* data, const float* noise, const float* shown, float scaleFactor, bool rebuild);
+
+        // [FEATURE] Level line and markers
+        bool processOverlayInputs(); // true while the tools use the mouse (a click on them, a drag): the waterfall then ignores it
+        void drawOverlay(const float* shown, float scaleFactor, bool dataOK);
+        void saveToolsConfig();
+        bool strongestPeak(double& freq);
+        struct ToolBtn {
+            ImVec2 a;
+            ImVec2 b;
+            int id;
+        };
+        std::vector<ToolBtn> toolBtns; // rebuilt by drawOverlay, used by the mouse handling of the next frame
+        ImVec2 toolsPanelMin = ImVec2(0, 0);
+        ImVec2 toolsPanelMax = ImVec2(0, 0);
+        bool toolsPanelVisible = false;
+        int toolDrag = 0; // 0 nothing, 1 level line, 2 marker 1, 3 marker 2
 
         bool waterfallUpdate = false;
 
@@ -417,12 +452,20 @@ namespace ImGui {
         std::vector<RfiLineW> rfiLocal;
         float rfiGainW = -1.0f;
         int rfiVersion = 0;
+        std::vector<double> rfiProfPrefix; // prefix sums of the excess power, size N + 1
+        double rfiProfF0 = 0.0;
+        double rfiProfStep = 0.0;
+        float rfiProfStrength = 1.0f;
         std::vector<float> rfiTrace;
         std::vector<float> rfiHold;
+        std::vector<float> rfiWfTmp;     // a waterfall line with the interference subtracted (used by the DSP thread only)
+        float rfiCurGain = -1.0f;        // tuner gain, as last read by drawFFT (for the waterfall lines)
+        int lastWfRfiVer = -1;           // state of the subtraction that the waterfall picture was built with
+        bool lastWfRfiOn = false;
 
         // [FEATURE] The noise profile, the normalized copy and the peak list are only recomputed when the data or the view changed
         // (a new FFT line arrived, pan/zoom, settings), not on every UI frame.
-        std::array<double, 12> fftCacheKey = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+        std::array<double, 13> fftCacheKey = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
         bool fftCacheInvalid = true;
         bool fftCacheNoiseOK = false;
     };

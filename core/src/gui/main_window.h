@@ -31,7 +31,18 @@ public:
     bool lockWaterfallControls = false;
     int maxFps = 0; // [FEATURE] 0 = unlimited
     bool autoRange = false;        // [FEATURE] keep the Min/Max sliders (FFT and waterfall) adjusted to the live spectrum
-    float autoRangeSpan = 35.0f;   // dB shown above the noise floor
+    float autoRangeSpan = 35.0f;   // smallest span in dB shown above the noise floor
+
+    // [FEATURE] Quick auto-shift buttons next to the frequency display. The motion itself is made by a module (band_ranker): it sets
+    // shiftAvailable, publishes the state in shiftDir and takes over what the buttons changed (shiftChanged).
+    bool shiftAvailable = false;
+    int shiftDir = 0;              // -1 back, 0 stopped, +1 forward
+    int shiftSpeedId = 4;          // index into the speed list, chosen in the menu of the middle button (hold it)
+    int shiftMode = 0;             // 0 = the whole scale moves, 1 = only the tuned frequency
+    bool shiftChanged = false;     // the buttons changed something; the module reads it and clears the flag
+    static constexpr int shiftSpeedCount = 11;
+    static const char* shiftSpeedLabel(int id);
+    Event<bool> onFrameStart;      // emitted at the start of every frame of the main window, before anything is drawn
     bool playButtonLocked = false;
 
     Event<bool> onPlayStateChange;
