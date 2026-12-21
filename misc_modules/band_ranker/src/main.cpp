@@ -485,10 +485,19 @@ private:
     };
     RfiProfile rfiProf; // guarded by rfiMtx
 
-    static RfiProfile makeProfile(const std::vector<float>& level, double f0, double cellHz) {
+    // The narrow lines (they have their own list) are cut out of the profile first, otherwise they would be subtracted twice
+    static RfiProfile makeProfile(const std::vector<float>& levelIn, double f0, double cellHz, const std::vector<RfiLine>& lines) {
         RfiProfile p;
+        std::vector<float> level = levelIn;
         const size_t nc = level.size();
         if (nc < 8 || cellHz <= 0.0) { return p; }
+        const long cut = std::max<long>(3, (long)ceil(4000.0 / cellHz));
+        for (const RfiLine& l : lines) {
+            const long c = lround((l.freq - f0) / cellHz);
+            for (long k = c - cut; k <= c + cut; k++) {
+                if (k >= 0 && k < (long)nc) { level[(size_t)k] = -1000.0f; }
+            }
+        }
         p.f0 = f0;
         p.step = std::max<double>(2000.0, 2.0 * cellHz);
         const size_t nb = (size_t)ceil(((double)nc * cellHz) / p.step);
@@ -504,6 +513,17 @@ private:
             if (v.empty()) { continue; }
             std::nth_element(v.begin(), v.begin() + (long)(v.size() / 2), v.end());
             coarse[b] = v[v.size() / 2];
+        }
+        // Short gaps (a cut-out line) are filled from the neighbours; longer ones (the skipped DC spike) stay without data
+        for (size_t b = 0; b < nb;) {
+            if (!std::isnan(coarse[b])) { b++; continue; }
+            size_t e = b;
+            while (e < nb && std::isnan(coarse[e])) { e++; }
+            if (b > 0 && e < nb && (e - b) <= 8) {
+                const float l = coarse[b - 1], r = coarse[e];
+                for (size_t k = b; k < e; k++) { coarse[k] = l + ((r - l) * (float)(k - b + 1) / (float)(e - b + 1)); }
+            }
+            b = e;
         }
         p.db10.assign(nb, INT16_MIN);
         for (size_t b = 0; b < nb; b++) {
@@ -975,6 +995,15 @@ private:
     }
 
     // ------------------------------------------------------------------ UI
+    // The touch screen leaves the "mouse" resting on the button that was tapped: it would be drawn in the hovered colour (grey) until the
+    // pointer moves away. A button that is "on" therefore gets its green for the hovered and the pressed state too.
+    static void pushOnColors() {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.2f, 0.58f, 0.26f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.25f, 0.65f, 0.3f, 1.0f));
+    }
+    static void popOnColors() { ImGui::PopStyleColor(3); }
+
     static constexpr const char* kBuildStamp = "2026-12-21: tools, snapshot profile, window sweep, quick shift";
 
     static void menuHandler(void* ctx) {
@@ -1083,15 +1112,15 @@ private:
             ch |= ImGui::Checkbox("Turn around at the ends of the sweep range##br_dbounce", &st.driftBounce);
             const float bw3 = (w - (2.0f * ImGui::GetStyle().ItemSpacing.x)) / 3.0f;
             const int dir = _this->driftDir;
-            if (dir < 0) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+            if (dir < 0) { pushOnColors(); }
             if (ImGui::Button("<< Back##br_dback", ImVec2(bw3, 0))) { _this->startDrift(-1); }
-            if (dir < 0) { ImGui::PopStyleColor(); }
+            if (dir < 0) { popOnColors(); }
             ImGui::SameLine();
             if (ImGui::Button("Stop##br_dstop", ImVec2(bw3, 0))) { _this->driftDir = 0; }
             ImGui::SameLine();
-            if (dir > 0) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+            if (dir > 0) { pushOnColors(); }
             if (ImGui::Button("Forward >>##br_dfwd", ImVec2(bw3, 0))) { _this->startDrift(1); }
-            if (dir > 0) { ImGui::PopStyleColor(); }
+            if (dir > 0) { popOnColors(); }
             double cur = 0.0;
             if (!_this->driftPosition(cur)) { ImGui::TextUnformatted("No tuned frequency (no VFO)."); }
             else if (dir == 0) { ImGui::Text("Stopped at %.4f MHz", cur / 1e6); }
@@ -1252,13 +1281,13 @@ private:
             }
             else {
                 const bool on = st.rfiGraph;
-                if (on) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+                if (on) { pushOnColors(); }
                 if (ImGui::Button(on ? "Graph: snapshot SUBTRACTED (tap to turn off)##br_rfigraph" : "Subtract the snapshot on the graph##br_rfigraph", ImVec2(w, 0))) {
                     st.rfiGraph = !st.rfiGraph;
                     _this->applyRfiGraph();
                     ch = true;
                 }
-                if (on) { ImGui::PopStyleColor(); }
+                if (on) { popOnColors(); }
 
                 // Does the snapshot cover what is on the screen? (it only helps where it was recorded)
                 double sLo, sHi;
@@ -1290,9 +1319,9 @@ private:
         // Display helpers: automatic Min/Max of the sliders and the useful window of the band
         {
             auto toggle = [&](const char* onText, const char* offText, bool v) -> bool {
-                if (v) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+                if (v) { pushOnColors(); }
                 const bool pressed = ImGui::Button(v ? onText : offText, ImVec2(w, 0));
-                if (v) { ImGui::PopStyleColor(); }
+                if (v) { popOnColors(); }
                 return pressed;
             };
             if (toggle("Auto Min/Max: ON (tap to turn off)##br_autorange", "Auto Min/Max of the FFT and waterfall##br_autorange", st.autoRangeOn)) {
@@ -2830,7 +2859,7 @@ private:
                 }
                 rfi = n;
                 // The coarse profile of the same recording (humps, raised noise)
-                RfiProfile np = makeProfile(level, f0, cellHz);
+                RfiProfile np = makeProfile(level, f0, cellHz, n.lines);
                 if (!np.db10.empty()) {
                     if (mergeRfi && !rfiProf.db10.empty() && fabs(rfiProf.step - np.step) < 1e-6) { mergeProfile(rfiProf, np); }
                     else { rfiProf = np; }

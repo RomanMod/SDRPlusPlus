@@ -567,8 +567,11 @@ namespace ImGui {
         (void)dataOK;
         ImDrawList* dl = window->DrawList;
         const float ui = style::uiScale;
-        const float lineH = ImGui::GetTextLineHeight();
+        ImFont* font = ImGui::GetFont();
+        const float fs = ImGui::GetFontSize() * 0.8f; // the tools use a smaller type than the rest of the interface
         const float fftW = std::max<float>(1.0f, fftAreaMax.x - fftAreaMin.x);
+        auto txtSize = [&](const char* t) { return font->CalcTextSizeA(fs, 10000.0f, 0.0f, t); };
+        auto drawTxt = [&](ImVec2 pos, ImU32 col, const char* t) { dl->AddText(font, fs, pos, col, t); };
         toolBtns.clear();
         toolsPanelVisible = false;
         if (viewBandwidth <= 0.0 || dataWidth < 2) { return; }
@@ -581,111 +584,103 @@ namespace ImGui {
             return true;
         };
 
+        // The buttons (a small strip at the top left of the graph) come first: the rest is placed below them
+        const ImVec2 mp = ImGui::GetMousePos();
+        const float rh = fs + (10.0f * ui);
+        const float gap = 4.0f * ui;
+        float bx = fftAreaMin.x + (4.0f * ui);
+        float by = fftAreaMin.y + (4.0f * ui);
+        float stripRight = bx;
+        auto drawBtn = [&](int id, const char* label, bool active) {
+            const ImVec2 ts = txtSize(label);
+            const ImVec2 a(bx, by), b(bx + ts.x + (16.0f * ui), by + rh);
+            const bool hov = mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y;
+            const ImU32 fill = active ? IM_COL32(30, 115, 55, 215) : (hov ? IM_COL32(80, 80, 80, 215) : IM_COL32(40, 40, 40, 190));
+            dl->AddRectFilled(a, b, fill, 4.0f * ui);
+            dl->AddRect(a, b, IM_COL32(130, 130, 130, 220), 4.0f * ui);
+            drawTxt(ImVec2(a.x + (8.0f * ui), a.y + ((rh - ts.y) / 2.0f)), IM_COL32(240, 240, 240, 255), label);
+            toolBtns.push_back({ a, b, id });
+            bx = b.x + gap;
+            stripRight = std::max<float>(stripRight, b.x);
+        };
+        drawBtn(0, toolsOpen ? "Tools ^" : "Tools v", toolsOpen);
+        if (toolsOpen) {
+            drawBtn(1, "Line", peakLineOn);
+            drawBtn(2, "M1", markerOn[0]);
+            drawBtn(4, "M2", markerOn[1]);
+            bx = fftAreaMin.x + (4.0f * ui);
+            by += rh + gap;
+            drawBtn(3, "M1 > peak", false);
+            drawBtn(5, "M2 > peak", false);
+            toolsPanelVisible = true;
+            toolsPanelMin = ImVec2(fftAreaMin.x + (2.0f * ui), fftAreaMin.y + (2.0f * ui));
+            toolsPanelMax = ImVec2(stripRight + gap, by + rh + gap);
+        }
+        const float belowTools = by + rh + (8.0f * ui);
+
         // 1. The level line for the peak labels
         if (peakLineOn && showPeakLabels) {
             const ImU32 col = IM_COL32(255, 215, 60, 235);
-            const float y = std::clamp<float>(fftAreaMax.y - ((peakLineDb - fftMin) * scaleFactor), fftAreaMin.y + 2.0f, fftAreaMax.y - 2.0f);
+            const float yRaw = fftAreaMax.y - ((peakLineDb - fftMin) * scaleFactor);
+            const float y = std::clamp<float>(yRaw, fftAreaMin.y + 2.0f, fftAreaMax.y - 2.0f);
             for (float x = fftAreaMin.x; x < fftAreaMax.x; x += 14.0f * ui) {
                 dl->AddLine(ImVec2(x, y), ImVec2(std::min<float>(x + 8.0f * ui, fftAreaMax.x), y), col, 1.5f * ui);
             }
-            char t[48];
-            snprintf(t, sizeof(t), "labels above %.0f dB", peakLineDb);
-            const ImVec2 ts = ImGui::CalcTextSize(t);
-            dl->AddText(ImVec2(fftAreaMax.x - ts.x - (6.0f * ui), y - ts.y - (2.0f * ui)), col, t);
+            char t[64];
+            const bool outside = (yRaw < fftAreaMin.y) || (yRaw > fftAreaMax.y);
+            snprintf(t, sizeof(t), outside ? "labels above %.0f dB (outside the scale)" : "labels above %.0f dB", peakLineDb);
+            const ImVec2 ts = txtSize(t);
+            const float ty = (y < fftAreaMin.y + ts.y + (6.0f * ui)) ? (y + (3.0f * ui)) : (y - ts.y - (2.0f * ui));
+            drawTxt(ImVec2(fftAreaMax.x - ts.x - (6.0f * ui), ty), col, t);
         }
 
         // 2. The markers
         const ImU32 mcol[2] = { IM_COL32(90, 220, 255, 235), IM_COL32(255, 130, 225, 235) };
+        const float lh = fs + (2.0f * ui);
         for (int k = 0; k < 2; k++) {
-            if (!markerOn[k] || markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq) { continue; }
+            if (!markerOn[k]) { continue; }
+            const float ly = belowTools + ((float)k * ((2.0f * lh) + (8.0f * ui)));
+            char t1[64], t2[32];
+            snprintf(t1, sizeof(t1), "M%d  %s", k + 1, fmtFreqTool(markerFreq[k]).c_str());
+            if (markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq) {
+                // Off screen: a note at the edge where it is
+                const bool left = markerFreq[k] < lowerFreq;
+                snprintf(t2, sizeof(t2), left ? "<" : ">");
+                const ImVec2 s1 = txtSize(t1);
+                const float tx = left ? (fftAreaMin.x + (4.0f * ui)) : (fftAreaMax.x - s1.x - (22.0f * ui));
+                dl->AddRectFilled(ImVec2(tx - (3.0f * ui), ly), ImVec2(tx + s1.x + (18.0f * ui), ly + lh + (2.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
+                drawTxt(ImVec2(tx + (left ? (14.0f * ui) : 0.0f), ly + (1.0f * ui)), mcol[k], t1);
+                drawTxt(ImVec2(left ? tx : (tx + s1.x + (6.0f * ui)), ly + (1.0f * ui)), mcol[k], t2);
+                continue;
+            }
             const float x = fftAreaMin.x + (float)(((markerFreq[k] - lowerFreq) / viewBandwidth) * (double)fftW);
             for (float y = fftAreaMin.y + 1.0f; y < fftAreaMax.y; y += 10.0f * ui) {
                 dl->AddLine(ImVec2(x, y), ImVec2(x, std::min<float>(y + 6.0f * ui, fftAreaMax.y)), mcol[k], 1.5f * ui);
             }
-            dl->AddTriangleFilled(ImVec2(x - 6.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x + 6.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x, fftAreaMin.y + 10.0f * ui), mcol[k]);
-            char t1[64], t2[32];
-            snprintf(t1, sizeof(t1), "M%d  %s", k + 1, fmtFreqTool(markerFreq[k]).c_str());
+            dl->AddTriangleFilled(ImVec2(x - 5.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x + 5.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x, fftAreaMin.y + 8.0f * ui), mcol[k]);
             float lv;
             if (levelAt(markerFreq[k], lv)) { snprintf(t2, sizeof(t2), "%.1f dB", lv); }
             else { t2[0] = 0; }
-            const ImVec2 s1 = ImGui::CalcTextSize(t1);
-            const float bw = std::max<float>(s1.x, ImGui::CalcTextSize(t2).x) + (8.0f * ui);
-            const float bx = (x + 8.0f * ui + bw < fftAreaMax.x) ? (x + (8.0f * ui)) : (x - (8.0f * ui) - bw);
-            const float by = fftAreaMin.y + (34.0f * ui) + ((float)k * ((2.0f * lineH) + (8.0f * ui)));
-            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + (2.0f * lineH) + (4.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
-            dl->AddText(ImVec2(bx + (4.0f * ui), by + (2.0f * ui)), mcol[k], t1);
-            dl->AddText(ImVec2(bx + (4.0f * ui), by + (2.0f * ui) + lineH), mcol[k], t2);
+            const ImVec2 s1 = txtSize(t1);
+            const float bw = std::max<float>(s1.x, txtSize(t2).x) + (8.0f * ui);
+            const float lx = (x + (6.0f * ui) + bw < fftAreaMax.x) ? (x + (6.0f * ui)) : (x - (6.0f * ui) - bw);
+            dl->AddRectFilled(ImVec2(lx, ly), ImVec2(lx + bw, ly + (2.0f * lh) + (2.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
+            drawTxt(ImVec2(lx + (4.0f * ui), ly + (1.0f * ui)), mcol[k], t1);
+            drawTxt(ImVec2(lx + (4.0f * ui), ly + (1.0f * ui) + lh), mcol[k], t2);
         }
 
-        // 3. The difference between the markers (also when one of them is off screen)
+        // 3. The difference between the markers: at the bottom of the graph, away from the buttons
         if (markerOn[0] && markerOn[1]) {
             char t[96];
             const double df = markerFreq[1] - markerFreq[0];
             float l0, l1;
             if (levelAt(markerFreq[0], l0) && levelAt(markerFreq[1], l1)) { snprintf(t, sizeof(t), "M2 - M1:  %s   %+.1f dB", fmtFreqTool(df).c_str(), l1 - l0); }
             else { snprintf(t, sizeof(t), "M2 - M1:  %s", fmtFreqTool(df).c_str()); }
-            const ImVec2 ts = ImGui::CalcTextSize(t);
+            const ImVec2 ts = txtSize(t);
             const float cx = (fftAreaMin.x + fftAreaMax.x) / 2.0f;
-            dl->AddRectFilled(ImVec2(cx - (ts.x / 2.0f) - (6.0f * ui), fftAreaMin.y + (4.0f * ui)), ImVec2(cx + (ts.x / 2.0f) + (6.0f * ui), fftAreaMin.y + ts.y + (8.0f * ui)), IM_COL32(0, 0, 0, 190), 3.0f * ui);
-            dl->AddText(ImVec2(cx - (ts.x / 2.0f), fftAreaMin.y + (6.0f * ui)), IM_COL32(255, 255, 255, 240), t);
-        }
-
-        // 4. The collapsible panel at the top left of the graph
-        const ImVec2 mp = ImGui::GetMousePos();
-        auto drawBtn = [&](int id, ImVec2 a, ImVec2 b, const char* label, bool active) {
-            const bool hov = mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y;
-            const ImU32 fill = active ? IM_COL32(30, 115, 55, 235) : (hov ? IM_COL32(75, 75, 75, 235) : IM_COL32(42, 42, 42, 225));
-            dl->AddRectFilled(a, b, fill, 4.0f * ui);
-            dl->AddRect(a, b, IM_COL32(120, 120, 120, 255), 4.0f * ui);
-            const ImVec2 ts = ImGui::CalcTextSize(label);
-            dl->AddText(ImVec2(((a.x + b.x) - ts.x) / 2.0f, ((a.y + b.y) - ts.y) / 2.0f), IM_COL32(240, 240, 240, 255), label);
-            toolBtns.push_back({ a, b, id });
-        };
-        const float rh = 28.0f * ui;
-        const float gap = 4.0f * ui;
-        const float px = fftAreaMin.x + (58.0f * ui);
-        float py = fftAreaMin.y + (4.0f * ui);
-        drawBtn(0, ImVec2(px, py), ImVec2(px + (92.0f * ui), py + rh), toolsOpen ? "Tools ^" : "Tools v", toolsOpen);
-        if (toolsOpen) {
-            const float pw = 300.0f * ui;
-            const float top = py + rh + gap;
-            const float panelH = (3.0f * (rh + gap)) + (3.0f * (lineH + (2.0f * ui))) + gap;
-            dl->AddRectFilled(ImVec2(px, top), ImVec2(px + pw, top + panelH), IM_COL32(0, 0, 0, 175), 4.0f * ui);
-            toolsPanelMin = ImVec2(px, top);
-            toolsPanelMax = ImVec2(px + pw, top + panelH);
-            toolsPanelVisible = true;
-            float y = top + gap;
-            const float x0 = px + gap;
-            const float w = pw - (2.0f * gap);
-            char lab[64];
-            snprintf(lab, sizeof(lab), "Level line for labels: %s", peakLineOn ? "ON" : "OFF");
-            drawBtn(1, ImVec2(x0, y), ImVec2(x0 + w, y + rh), lab, peakLineOn);
-            y += rh + gap;
-            for (int k = 0; k < 2; k++) {
-                snprintf(lab, sizeof(lab), "Marker %d: %s", k + 1, markerOn[k] ? "ON" : "OFF");
-                drawBtn(2 + (2 * k), ImVec2(x0, y), ImVec2(x0 + (w * 0.58f), y + rh), lab, markerOn[k]);
-                drawBtn(3 + (2 * k), ImVec2(x0 + (w * 0.58f) + gap, y), ImVec2(x0 + w, y + rh), "To peak", false);
-                y += rh + gap;
-            }
-            // Readout
-            for (int k = 0; k < 2; k++) {
-                char t[96];
-                if (markerOn[k]) {
-                    float lv;
-                    if (levelAt(markerFreq[k], lv)) { snprintf(t, sizeof(t), "M%d  %s   %.1f dB", k + 1, fmtFreqTool(markerFreq[k]).c_str(), lv); }
-                    else { snprintf(t, sizeof(t), "M%d  %s   (off screen)", k + 1, fmtFreqTool(markerFreq[k]).c_str()); }
-                }
-                else { snprintf(t, sizeof(t), "M%d  off", k + 1); }
-                dl->AddText(ImVec2(x0 + (4.0f * ui), y), mcol[k], t);
-                y += lineH + (2.0f * ui);
-            }
-            char t[96];
-            if (markerOn[0] && markerOn[1]) { snprintf(t, sizeof(t), "M2 - M1  %s", fmtFreqTool(markerFreq[1] - markerFreq[0]).c_str()); }
-            else { snprintf(t, sizeof(t), "Turn both markers on to measure a difference"); }
-            dl->AddText(ImVec2(x0 + (4.0f * ui), y), IM_COL32(255, 255, 255, 235), t);
-            if (peakLineOn && !showPeakLabels) {
-                dl->AddText(ImVec2(x0 + (4.0f * ui), y + lineH + (2.0f * ui)), IM_COL32(255, 200, 80, 235), "Peak Labels are off (Display menu)");
-            }
+            const float ty = fftAreaMax.y - ts.y - (10.0f * ui);
+            dl->AddRectFilled(ImVec2(cx - (ts.x / 2.0f) - (6.0f * ui), ty - (3.0f * ui)), ImVec2(cx + (ts.x / 2.0f) + (6.0f * ui), ty + ts.y + (3.0f * ui)), IM_COL32(0, 0, 0, 190), 3.0f * ui);
+            drawTxt(ImVec2(cx - (ts.x / 2.0f), ty), IM_COL32(255, 255, 255, 240), t);
         }
     }
 
@@ -1110,6 +1105,26 @@ namespace ImGui {
                 const long N = (long)rfiProfPrefix.size() - 1;
                 const double gd = (snapGain >= 0.0f && curGain >= 0.0f) ? (double)(curGain - snapGain) : 0.0;
                 const double kSub = (double)rfiProfStrength * pow(10.0, gd / 10.0);
+
+                // The local baseline of the live line (the 30th percentile in a wide window, every 4th pixel): nothing is subtracted
+                // below it. The snapshot is a maximum of several passes and can be a little higher than the live level; without this
+                // limit that would dig dark stripes under the noise.
+                const int stride = 4;
+                const int win = std::clamp<int>(n / 10, 31, 301);
+                std::vector<float> baseDb((size_t)(n / stride) + 2, -1000.0f);
+                {
+                    std::vector<float> w;
+                    w.reserve((size_t)win + 2);
+                    for (int c = 0, k = 0; c < n + stride; c += stride, k++) {
+                        const int cc = std::min<int>(c, n - 1);
+                        const int a0 = std::max<int>(0, cc - (win / 2));
+                        const int b0 = std::min<int>(n, cc + (win / 2) + 1);
+                        w.assign(dst + a0, dst + b0);
+                        const size_t q = (size_t)((double)w.size() * 0.3);
+                        std::nth_element(w.begin(), w.begin() + (long)q, w.end());
+                        if ((size_t)k < baseDb.size()) { baseDb[(size_t)k] = w[q]; }
+                    }
+                }
                 for (int i = 0; i < n; i++) {
                     if (dst[i] < -300.0f) { continue; }
                     const double fa = lowerFreq + ((double)i * pHz);
@@ -1123,8 +1138,9 @@ namespace ImGui {
                     const double ex = (rfiProfPrefix[(size_t)b] - rfiProfPrefix[(size_t)a]) / (double)(b - a);
                     if (ex <= 0.0) { continue; }
                     const double pl = pow(10.0, (double)dst[i] / 10.0);
-                    const double po = std::max<double>(pl - (kSub * ex), pl * 0.1);
-                    dst[i] = (float)(10.0 * log10(po));
+                    const double pb = pow(10.0, (double)baseDb[(size_t)(i / stride)] / 10.0);
+                    const double sub = std::min<double>(kSub * ex, std::max<double>(0.0, pl - pb));
+                    dst[i] = (float)(10.0 * log10(std::max<double>(pl - sub, pl * 0.1)));
                 }
             }
             // [RFI-PROFILE-SUB-END]

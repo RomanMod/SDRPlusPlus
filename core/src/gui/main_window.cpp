@@ -312,6 +312,14 @@ void MainWindow::updateAutoRange() {
     haveSet = true;
 }
 
+// A tapped touch button keeps the "mouse" resting on it, which draws it in the hovered colour; the green of an "on" button is therefore
+// also used for the hovered and the pressed state
+static void pushOnColors(const ImVec4& c) {
+    ImGui::PushStyleColor(ImGuiCol_Button, c);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(c.x + 0.05f, c.y + 0.08f, c.z + 0.06f, c.w));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(c.x + 0.10f, c.y + 0.15f, c.z + 0.10f, c.w));
+}
+
 const char* MainWindow::shiftSpeedLabel(int id) {
     static const char* labels[shiftSpeedCount] = { "0.5 kHz/s", "1 kHz/s", "2 kHz/s", "5 kHz/s", "10 kHz/s", "25 kHz/s", "50 kHz/s", "100 kHz/s", "250 kHz/s", "500 kHz/s", "1 MHz/s" };
     return labels[std::clamp<int>(id, 0, shiftSpeedCount - 1)];
@@ -483,16 +491,16 @@ void MainWindow::draw() {
         const ImVec2 sb(34.0f * style::uiScale, btnSize.y + (10.0f * style::uiScale));
         ImGui::SameLine();
         ImGui::SetCursorPosY(origY);
-        if (shiftDir < 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        if (shiftDir < 0) { pushOnColors(on); }
         if (ImGui::Button("<<##sdrpp_shift_back", sb)) { shiftDir = (shiftDir < 0) ? 0 : -1; shiftChanged = true; }
-        if (shiftDir < 0) { ImGui::PopStyleColor(); }
+        if (shiftDir < 0) { ImGui::PopStyleColor(3); }
 
         ImGui::SameLine();
         ImGui::SetCursorPosY(origY);
         static bool longFired = false;
-        if (shiftDir != 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        if (shiftDir != 0) { pushOnColors(on); }
         const bool tapped = ImGui::Button("Auto##sdrpp_shift_menu", ImVec2(48.0f * style::uiScale, sb.y));
-        if (shiftDir != 0) { ImGui::PopStyleColor(); }
+        if (shiftDir != 0) { ImGui::PopStyleColor(3); }
         if (ImGui::IsItemActivated()) { longFired = false; }
         if (ImGui::IsItemActive() && !longFired && ImGui::GetIO().MouseDownDuration[0] > 0.5f) {
             longFired = true;
@@ -503,9 +511,9 @@ void MainWindow::draw() {
 
         ImGui::SameLine();
         ImGui::SetCursorPosY(origY);
-        if (shiftDir > 0) { ImGui::PushStyleColor(ImGuiCol_Button, on); }
+        if (shiftDir > 0) { pushOnColors(on); }
         if (ImGui::Button(">>##sdrpp_shift_fwd", sb)) { shiftDir = (shiftDir > 0) ? 0 : 1; shiftChanged = true; }
-        if (shiftDir > 0) { ImGui::PopStyleColor(); }
+        if (shiftDir > 0) { ImGui::PopStyleColor(3); }
 
         if (ImGui::BeginPopup("##sdrpp_shift_popup")) {
             ImGui::TextUnformatted("Auto shift speed");
