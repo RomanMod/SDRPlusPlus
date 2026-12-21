@@ -2,9 +2,16 @@ name: Build Android APK
 
 # Builds only the Android debug APK (the stock build_all.yml builds every platform and takes much longer).
 # Runs on every push to any branch of the fork and can also be started manually: Actions -> Build Android APK -> Run workflow.
+# After a successful build the APK is published as a GitHub Release "v<version>" (Releases page of the repository); the same version
+# number is built into the app (Android App info, SDR++ -> About, the log).
 on:
     push:
+        branches: ['**']
     workflow_dispatch:
+
+# needed to create the release with the GITHUB_TOKEN
+permissions:
+    contents: write
 
 jobs:
     build_android:
@@ -21,6 +28,7 @@ jobs:
             sed -i "s/^#define VERSION_STR \".*\"/#define VERSION_STR \"$NEW\"/" core/src/version.h
             sed -i "s/versionName \".*\"/versionName \"$NEW\"/; s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
             echo "Building version $NEW"
+            echo "APP_VERSION=$NEW" >> "$GITHUB_ENV"
 
         - name: Fetch container
           working-directory: ${{runner.workspace}}
@@ -81,3 +89,24 @@ jobs:
           with:
               name: sdrpp_android
               path: ${{runner.workspace}}/sdrpp.apk
+
+        # The release carries the APK twice: sdrpp-<version>.apk (the version is in the file name) and sdrpp.apk (a fixed name, so that
+        # https://github.com/<owner>/<repo>/releases/latest/download/sdrpp.apk always gives the newest build)
+        - name: Publish release
+          env:
+              GH_TOKEN: ${{ github.token }}
+          run: |
+            cp "${{runner.workspace}}/sdrpp.apk" "sdrpp-$APP_VERSION.apk"
+            cp "${{runner.workspace}}/sdrpp.apk" sdrpp.apk
+            {
+              echo "Android build #${{ github.run_number }}"
+              echo
+              echo "- App version: **$APP_VERSION** (the same number is in Android App info and in SDR++ -> About)"
+              echo "- Branch: \`${{ github.ref_name }}\`"
+              echo "- Commit: ${GITHUB_SHA::7}"
+            } > notes.md
+            gh release create "v$APP_VERSION" "sdrpp-$APP_VERSION.apk" sdrpp.apk \
+              --target "$GITHUB_SHA" \
+              --title "SDR++ $APP_VERSION" \
+              --notes-file notes.md
+            echo "Release: v$APP_VERSION" >> "$GITHUB_STEP_SUMMARY"

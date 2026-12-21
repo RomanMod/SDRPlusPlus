@@ -319,6 +319,7 @@ public:
         frameHandler.handler = driftFrame;
         gui::mainWindow.onFrameStart.bindHandler(&frameHandler);
         gui::mainWindow.shiftAvailable = true;
+        flog::info("[band_ranker] build {0}", kBuildStamp);
     }
 
     ~BandRankerModule() {
@@ -713,7 +714,32 @@ private:
         gui::waterfall.rfiMarginDb = st.rfiMarginDb;
         gui::waterfall.setRfiProfileStrength(st.rfiStrength);
         gui::waterfall.subtractRfi = st.rfiGraph && have;
+
+        // What the subtraction works with now (written to the debug log only when it changes)
+        size_t nLines, nBins;
+        double sLo, sHi, pLo, pHi;
+        float sGain;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            nLines = rfi.lines.size();
+            nBins = rfiProf.db10.size();
+            sLo = rfi.f0;
+            sHi = rfi.f1;
+            sGain = rfi.gain;
+            pLo = rfiProf.f0;
+            pHi = rfiProf.f0 + (rfiProf.step * (double)nBins);
+        }
+        const double vc = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset();
+        char m[420];
+        snprintf(m, sizeof(m), "SUBTRACT %s (button %s, snapshot %s): strength %d%%, %d lines %.4f-%.4f MHz, gain %.1f dB, profile %d bins %.4f-%.4f MHz, screen %.4f-%.4f MHz",
+                 gui::waterfall.subtractRfi ? "ON" : "OFF", st.rfiGraph ? "on" : "off", have ? "present" : "missing", (int)lroundf(st.rfiStrength * 100.0f), (int)nLines,
+                 sLo / 1e6, sHi / 1e6, sGain, (int)nBins, pLo / 1e6, pHi / 1e6, (vc - (gui::waterfall.getViewBandwidth() / 2.0)) / 1e6, (vc + (gui::waterfall.getViewBandwidth() / 2.0)) / 1e6);
+        if (lastRfiLog != m) {
+            lastRfiLog = m;
+            dbg("%s", m);
+        }
     }
+    std::string lastRfiLog;
 
     void startRfiRecording(bool merge) {
         rfiRecord = true;
@@ -949,10 +975,13 @@ private:
     }
 
     // ------------------------------------------------------------------ UI
+    static constexpr const char* kBuildStamp = "2026-12-21: tools, snapshot profile, window sweep, quick shift";
+
     static void menuHandler(void* ctx) {
         BandRankerModule* _this = (BandRankerModule*)ctx;
         Settings& st = _this->st;
         const float w = ImGui::GetContentRegionAvail().x;
+        ImGui::TextDisabled("Build: %s", kBuildStamp);
         const bool running = _this->running;
         bool ch = false;
         _this->tickTapCheck();
@@ -1230,6 +1259,31 @@ private:
                     ch = true;
                 }
                 if (on) { ImGui::PopStyleColor(); }
+
+                // Does the snapshot cover what is on the screen? (it only helps where it was recorded)
+                double sLo, sHi;
+                float sGain;
+                {
+                    std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                    sLo = _this->rfi.f0;
+                    sHi = _this->rfi.f1;
+                    sGain = _this->rfi.gain;
+                    if (!_this->rfiProf.db10.empty()) {
+                        sLo = _this->rfiProf.f0;
+                        sHi = _this->rfiProf.f0 + (_this->rfiProf.step * (double)_this->rfiProf.db10.size());
+                    }
+                }
+                const double vc = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset();
+                const double vLo = vc - (gui::waterfall.getViewBandwidth() / 2.0);
+                const double vHi = vc + (gui::waterfall.getViewBandwidth() / 2.0);
+                const double ov = std::max<double>(0.0, std::min<double>(vHi, sHi) - std::max<double>(vLo, sLo)) / std::max<double>(1.0, vHi - vLo);
+                if (ov >= 0.98) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz covers the whole screen.", sLo / 1e6, sHi / 1e6); }
+                else if (ov > 0.0) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Snapshot %.3f-%.3f MHz covers only %d%% of the screen (%.3f-%.3f MHz).", sLo / 1e6, sHi / 1e6, (int)(ov * 100.0), vLo / 1e6, vHi / 1e6); }
+                else { ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz does NOT cover the screen (%.3f-%.3f MHz): nothing is subtracted here.", sLo / 1e6, sHi / 1e6, vLo / 1e6, vHi / 1e6); }
+                const float nowGain = rtlGetGain();
+                if (sGain >= 0.0f && nowGain >= 0.0f && fabsf(nowGain - sGain) >= 0.5f) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Gain differs: snapshot %.1f dB, now %.1f dB. Better record the snapshot again.", sGain, nowGain);
+                }
             }
         }
 
@@ -2628,8 +2682,8 @@ private:
             }
         }
 
-        dbg("SWEEP %.4f-%.4f MHz  BW %.0f Hz  cell %.0f Hz  %d centers  settle %d ms  dwell %d ms  verify %d  DS %d  gain %.1f dB  dongle %d",
-            f0 / 1e6, f1 / 1e6, BW, cellHz, (int)centers.size(), S.settleMs, S.dwellMs, (int)S.verify, origDS, rtl ? rtlGetGain() : -1.0f, kind);
+        dbg("%s %.4f-%.4f MHz  BW %.0f Hz  cell %.0f Hz  %d centers  settle %d ms  dwell %d ms  verify %d  DS %d  gain %.1f dB  dongle %d",
+            recordRfi ? (mergeRfi ? "SNAPSHOT RECORD (added to the existing snapshot)" : "SNAPSHOT RECORD (new snapshot)") : "SWEEP", f0 / 1e6, f1 / 1e6, BW, cellHz, (int)centers.size(), S.settleMs, S.dwellMs, (int)S.verify, origDS, rtl ? rtlGetGain() : -1.0f, kind);
         std::vector<float> acc;
         int failedSteps = 0;
         const int dsAtStart = rtl ? rtlGetDS() : 0;
@@ -2792,6 +2846,12 @@ private:
             snprintf(m, sizeof(m), "%s: %d interference lines recorded in %.3f-%.3f MHz. Connect the antenna and sweep as usual.", stopReq ? "Snapshot stopped" : "Snapshot saved", (int)lines.size(), f0 / 1e6, f1 / 1e6);
             setStatus(m);
             dbg("%s", m);
+            {
+                std::lock_guard<std::mutex> lck(rfiMtx);
+                dbg("SNAPSHOT RESULT: %d lines, broad profile %d bins of %.0f Hz (%.4f-%.4f MHz), recorded at gain %.1f dB; the graph subtraction is %s",
+                    (int)rfi.lines.size(), (int)rfiProf.db10.size(), rfiProf.step, rfiProf.f0 / 1e6, (rfiProf.f0 + (rfiProf.step * (double)rfiProf.db10.size())) / 1e6, rfi.gain,
+                    st.rfiGraph ? "ON (button)" : "off (press the Graph button to see it)");
+            }
             progress = 1.0f;
             return;
         }

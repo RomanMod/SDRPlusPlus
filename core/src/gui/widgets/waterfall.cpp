@@ -173,6 +173,7 @@ namespace ImGui {
     }
 
     void WaterFall::init() {
+        flog::info("[waterfall] build 2026-12-21: tools panel (level line, markers), snapshot profile, useful window");
         glGenTextures(1, &textureId);
     }
 
