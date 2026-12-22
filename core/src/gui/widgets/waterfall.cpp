@@ -338,7 +338,7 @@ namespace ImGui {
         float winXa = fftAreaMin.x, winXb = fftAreaMax.x;
         if (windowMask && viewBandwidth > 0.0) {
             windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, fftAreaMin.x, fftAreaMax.x, windowLo, windowHi, winXa, winXb);
-            const ImU32 cover = IM_COL32(8, 8, 8, 245);
+            const ImU32 cover = IM_COL32(8, 8, 8, 255);
             const float top = fftAreaMin.y + 1;
             if (winXa > fftAreaMin.x) { window->DrawList->AddRectFilled(ImVec2(fftAreaMin.x, top), ImVec2(std::min<float>(winXa, fftAreaMax.x), fftAreaMax.y), cover); }
             if (winXb < fftAreaMax.x) { window->DrawList->AddRectFilled(ImVec2(std::max<float>(winXb, fftAreaMin.x), top), ImVec2(fftAreaMax.x, fftAreaMax.y), cover); }
@@ -617,6 +617,20 @@ namespace ImGui {
             toolsPanelMax = ImVec2(stripRight + gap, by + rh + gap);
         }
         const float belowTools = by + rh + (8.0f * ui);
+
+        // 0. Where the recorded snapshot has its lines (small marks on the bottom edge): a stick without a mark is not in the snapshot
+        if (subtractRfi) {
+            std::vector<RfiLineW> ls;
+            {
+                std::lock_guard<std::mutex> lck(rfiMtx);
+                ls = rfiLinesW;
+            }
+            for (const RfiLineW& l : ls) {
+                if (l.freq < lowerFreq || l.freq > upperFreq) { continue; }
+                const float x = fftAreaMin.x + (float)(((l.freq - lowerFreq) / viewBandwidth) * (double)fftW);
+                dl->AddTriangleFilled(ImVec2(x - (4.0f * ui), fftAreaMax.y - 1.0f), ImVec2(x + (4.0f * ui), fftAreaMax.y - 1.0f), ImVec2(x, fftAreaMax.y - (8.0f * ui)), IM_COL32(255, 90, 90, 230));
+            }
+        }
 
         // 1. The level line for the peak labels
         if (peakLineOn && showPeakLabels) {
@@ -1073,6 +1087,131 @@ namespace ImGui {
         return true;
     }
 
+    std::vector<std::string> WaterFall::subtractionReport() {
+        std::vector<std::string> out;
+        char b[400];
+        int w = 0;
+        float* d = acquireLatestFFT(w);
+        if (d == NULL) { out.push_back("no spectrum yet"); return out; }
+        std::vector<float> before(d, d + w);
+        releaseLatestFFT();
+        if (w < 32 || viewBandwidth <= 0.0) { out.push_back("no spectrum yet"); return out; }
+        std::vector<float> after((size_t)w);
+        applyRfiSubtraction(before.data(), after.data(), w, rfiCurGain);
+
+        std::vector<RfiLineW> lines;
+        float snapGain;
+        double pF0, pStep, pEnd = 0.0;
+        float strength;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            lines = rfiLinesW;
+            snapGain = rfiGainW;
+            pF0 = rfiProfF0;
+            pStep = rfiProfStep;
+            if (pStep > 0.0 && rfiProfPrefix.size() > 1) { pEnd = pF0 + (pStep * (double)(rfiProfPrefix.size() - 1)); }
+            strength = rfiProfStrength;
+        }
+        const double pxHz = viewBandwidth / (double)w;
+        auto freqOf = [&](int i) { return lowerFreq + (((double)i + 0.5) * pxHz); };
+        auto pct = [](std::vector<float> v, double q) {
+            if (v.empty()) { return -1000.0f; }
+            const size_t k = std::min<size_t>(v.size() - 1, (size_t)(q * (double)v.size()));
+            std::nth_element(v.begin(), v.begin() + (long)k, v.end());
+            return v[k];
+        };
+        const bool haveProf = pEnd > pF0;
+        snprintf(b, sizeof(b), "screen %.4f-%.4f MHz (%d px, %.0f Hz each); subtraction %s, strength %d%%; snapshot: %d lines, profile %s (%.4f-%.4f MHz); gain snapshot %.1f dB, now %.1f dB",
+                 lowerFreq / 1e6, upperFreq / 1e6, w, pxHz, subtractRfi ? "ON" : "off", (int)lroundf(strength * 100.0f), (int)lines.size(), haveProf ? "yes" : "none", pF0 / 1e6, pEnd / 1e6, snapGain, rfiCurGain);
+        out.push_back(b);
+        double covered = 0.0;
+        if (haveProf) { covered = std::max<double>(0.0, std::min<double>(upperFreq, pEnd) - std::max<double>(lowerFreq, pF0)) / viewBandwidth; }
+        snprintf(b, sizeof(b), "the snapshot covers %d%% of the screen", (int)lround(covered * 100.0));
+        out.push_back(b);
+
+        // 1. Eight parts of the screen: the level of the noise and of the peaks, before and after
+        const int segs = 8;
+        std::vector<float> segFloorAfter((size_t)segs, -1000.0f);
+        float minF = 1e9f, maxF = -1e9f;
+        for (int k = 0; k < segs; k++) {
+            const int a = (w * k) / segs, e = (w * (k + 1)) / segs;
+            std::vector<float> vb(before.begin() + a, before.begin() + e), va(after.begin() + a, after.begin() + e);
+            double dsum = 0.0;
+            for (int i = a; i < e; i++) { dsum += (double)before[(size_t)i] - (double)after[(size_t)i]; }
+            const float fb = pct(vb, 0.25), fa = pct(va, 0.25);
+            segFloorAfter[(size_t)k] = fa;
+            minF = std::min<float>(minF, fa);
+            maxF = std::max<float>(maxF, fa);
+            snprintf(b, sizeof(b), "  part %d  %.4f-%.4f MHz: noise %.1f -> %.1f dB, peaks %.1f -> %.1f dB, taken away %.1f dB on average", k + 1, freqOf(a) / 1e6, freqOf(e - 1) / 1e6, fb, fa, pct(vb, 0.995), pct(va, 0.995), dsum / (double)(e - a));
+            out.push_back(b);
+        }
+        snprintf(b, sizeof(b), "the noise of the parts after the subtraction differs by %.1f dB between the highest and the lowest part (flat: below about 2 dB)", maxF - minF);
+        out.push_back(b);
+
+        // 2. What stands out after the subtraction, and why it was not subtracted
+        struct Pk { int i; float lvl; };
+        std::vector<Pk> pks;
+        for (int i = 3; i < w - 3; i++) {
+            const float fl = segFloorAfter[(size_t)std::min<int>(segs - 1, (i * segs) / w)];
+            if (after[(size_t)i] < fl + 8.0f) { continue; }
+            bool isMax = true;
+            for (int k = -3; k <= 3 && isMax; k++) { if (after[(size_t)(i + k)] > after[(size_t)i]) { isMax = false; } }
+            if (isMax) { pks.push_back({ i, after[(size_t)i] }); }
+        }
+        std::sort(pks.begin(), pks.end(), [](const Pk& x, const Pk& y) { return x.lvl > y.lvl; });
+        std::vector<int> used;
+        int shownPk = 0;
+        for (const Pk& p : pks) {
+            bool near = false;
+            for (int u : used) { if (abs(u - p.i) < 6) { near = true; break; } }
+            if (near) { continue; }
+            used.push_back(p.i);
+            if (++shownPk > 12) { break; }
+            const double f = freqOf(p.i);
+            const float fl = segFloorAfter[(size_t)std::min<int>(segs - 1, (p.i * segs) / w)];
+            float bf = before[(size_t)p.i];
+            for (int k = -1; k <= 1; k++) { bf = std::max<float>(bf, before[(size_t)std::clamp<int>(p.i + k, 0, w - 1)]); }
+            const RfiLineW* ln = NULL;
+            double bestD = std::max<double>(3000.0, 1.5 * pxHz);
+            for (const RfiLineW& l : lines) {
+                if (fabs(l.freq - f) < bestD) { bestD = fabs(l.freq - f); ln = &l; }
+            }
+            std::string why;
+            if (ln != NULL) {
+                const float over = p.lvl - ln->level;
+                if (over > rfiMarginDb) { snprintf(b, sizeof(b), "a snapshot line is here (%.1f dB) but this is %.1f dB stronger: a real signal or the interference is stronger than when recorded", ln->level, over); }
+                else { snprintf(b, sizeof(b), "a snapshot line is here (%.1f dB) and it is still standing: the subtraction is off or failed at this place", ln->level); }
+                why = b;
+            }
+            else if (!haveProf || f < pF0 || f > pEnd) { why = "outside of the snapshot range: nothing was recorded here"; }
+            else { why = "not in the snapshot: there was no such line when it was recorded (a signal, or it only appears with the antenna), or it was weaker than the line sensitivity"; }
+            snprintf(b, sizeof(b), "  left standing: %.5f MHz  %.1f dB (before %.1f, %.1f dB over the noise): %s", f / 1e6, p.lvl, bf, p.lvl - fl, why.c_str());
+            out.push_back(b);
+        }
+        if (shownPk == 0) { out.push_back("nothing stands out more than 8 dB over the noise after the subtraction"); }
+
+        // 3. The snapshot lines that are on the screen: were they removed?
+        int inView = 0, gone = 0;
+        for (const RfiLineW& l : lines) {
+            if (l.freq < lowerFreq || l.freq > upperFreq) { continue; }
+            inView++;
+            const int i = std::clamp<int>((int)((l.freq - lowerFreq) / pxHz), 0, w - 1);
+            float bm = -1000.0f, am = -1000.0f;
+            for (int k = -2; k <= 2; k++) {
+                bm = std::max<float>(bm, before[(size_t)std::clamp<int>(i + k, 0, w - 1)]);
+                am = std::max<float>(am, after[(size_t)std::clamp<int>(i + k, 0, w - 1)]);
+            }
+            const float fl = segFloorAfter[(size_t)std::min<int>(segs - 1, (i * segs) / w)];
+            const bool removed = am <= fl + 4.0f;
+            if (removed) { gone++; }
+            snprintf(b, sizeof(b), "  snapshot line %.5f MHz (recorded %.1f dB): live %.1f -> %.1f dB: %s", l.freq / 1e6, l.level, bm, am, removed ? "removed" : (bm < fl + 3.0f ? "not visible in the live spectrum (nothing to remove)" : "NOT removed"));
+            out.push_back(b);
+        }
+        snprintf(b, sizeof(b), "snapshot lines on the screen: %d, removed: %d", inView, gone);
+        out.push_back(b);
+        return out;
+    }
+
     void WaterFall::setRfiProfileStrength(float strength) {
         strength = std::clamp<float>(strength, 0.0f, 1.0f);
         std::lock_guard<std::mutex> lck(rfiMtx);
@@ -1201,7 +1340,7 @@ namespace ImGui {
         if (windowMask && viewBandwidth > 0.0) {
             float xa, xb;
             windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, wfMin.x, wfMax.x, windowLo, windowHi, xa, xb);
-            const ImU32 cover = IM_COL32(8, 8, 8, 245);
+            const ImU32 cover = IM_COL32(8, 8, 8, 255);
             if (xa > wfMin.x) { window->DrawList->AddRectFilled(wfMin, ImVec2(std::min<float>(xa, wfMax.x), wfMax.y), cover); }
             if (xb < wfMax.x) { window->DrawList->AddRectFilled(ImVec2(std::max<float>(xb, wfMin.x), wfMin.y), wfMax, cover); }
         }

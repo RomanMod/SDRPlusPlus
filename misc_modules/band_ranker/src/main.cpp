@@ -214,9 +214,11 @@ struct Settings {
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
     int settleMs = 400;
-    float winLo = 0.10f;        // useful part of the receiver band, as fractions (0 = lowest frequency of the capture)
-    float winHi = 0.90f;
+    float winLo = 0.60f;        // useful part of the receiver band, as positions on its axis (0 = left edge = lowest frequency, 1 = right edge)
+    float winHi = 0.80f;
+    bool winSweep = false;      // the sweep trusts this window too (otherwise it trusts the usual 10..90 of every capture)
     bool winMask = false;       // cover everything outside of the window on the graph
+    bool winFit = false;        // zoom the screen to the window: only the window is shown, filling the whole graph
     bool autoRangeOn = false;   // automatic Min/Max of the FFT and waterfall
     float autoRangeSpan = 35.0f;
     int driftSpeedId = 4;     // auto tune: index in driftRates
@@ -225,6 +227,7 @@ struct Settings {
     bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
+    float rfiRecordSnr = 6.0f; // the weakest line (dB over the local noise) that a snapshot recording keeps
     float rfiStrength = 1.0f; // how much of the broad interference (humps, raised noise) of the snapshot is subtracted on the graph, 0..1
     int passes = 1; // sweeps in alternating directions (up, down, up...); the results of the passes are combined
     bool verify = true; // re-measure every candidate at two tuning offsets (drops spurs / mis-placed peaks, refines the frequency)
@@ -247,7 +250,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["winFit"] = winFit; j["winSweep"] = winSweep; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["rfiRecordSnr"] = rfiRecordSnr; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -264,7 +267,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "winFit", winFit); get(j, "winSweep", winSweep); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "rfiRecordSnr", rfiRecordSnr); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -275,8 +278,10 @@ struct Settings {
         driftMode = std::clamp<int>(driftMode, 0, 1);
         rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
         rfiStrength = std::clamp<float>(rfiStrength, 0.0f, 1.0f);
-        winLo = std::clamp<float>(winLo, 0.0f, 0.90f);
-        winHi = std::clamp<float>(winHi, winLo + 0.05f, 1.0f);
+        rfiRecordSnr = std::clamp<float>(rfiRecordSnr, 3.0f, 20.0f);
+        winMask = false; // the covering of the unreliable parts is no longer offered: the window is shown by zooming in on it
+        winLo = std::clamp<float>(winLo, 0.0f, 0.98f);
+        winHi = std::clamp<float>(winHi, winLo + 0.02f, 1.0f);
         autoRangeSpan = std::clamp<float>(autoRangeSpan, 15.0f, 60.0f);
         gainDb = std::clamp<float>(gainDb, 0.0f, 60.0f);
         settleMs = std::clamp<int>(settleMs, 50, 5000);
@@ -359,6 +364,51 @@ private:
 
     static void driftFrame(bool, void* ctx) {
         ((BandRankerModule*)ctx)->driftTick();
+        ((BandRankerModule*)ctx)->applyWindowFit();
+        ((BandRankerModule*)ctx)->tickReport();
+    }
+
+    // The debug log gets a report on the subtraction: 2 s after it is switched on, then every 30 s while it is on, and on the button
+    double reportDue = 0.0;
+    double lastReport = 0.0;
+    void tickReport() {
+        if (!debugOn) { return; }
+        const double now = ImGui::GetTime();
+        const bool on = gui::waterfall.subtractRfi;
+        const bool periodic = on && (now - lastReport) > 30.0;
+        if (!(reportDue > 0.0 && now >= reportDue) && !periodic) { return; }
+        reportDue = 0.0;
+        lastReport = now;
+        dbg("SUBTRACTION REPORT");
+        for (const std::string& l : gui::waterfall.subtractionReport()) { dbg("%s", l.c_str()); }
+    }
+
+    bool fitWasOn = false;
+    double fitPrevBw = 0.0, fitPrevOff = 0.0;
+
+    // With "Fit the screen to the window" the view always shows exactly the useful window (the zoom slider follows)
+    void applyWindowFit() {
+        const double BW = gui::waterfall.getBandwidth();
+        if (!st.winFit) {
+            if (fitWasOn && BW > 2000.0) {
+                // Switched off: the view that was there before comes back
+                gui::waterfall.setViewBandwidth(std::clamp<double>(fitPrevBw, 1000.0, BW));
+                gui::waterfall.setViewOffset(fitPrevOff);
+                gui::mainWindow.setViewBandwidthSlider((float)sqrt(std::clamp<double>((gui::waterfall.getViewBandwidth() - 1000.0) / (BW - 1000.0), 0.0, 1.0)));
+            }
+            fitWasOn = false;
+            return;
+        }
+        if (BW <= 2000.0) { return; }
+        if (!fitWasOn) {
+            fitWasOn = true;
+            fitPrevBw = gui::waterfall.getViewBandwidth();
+            fitPrevOff = gui::waterfall.getViewOffset();
+        }
+        const double width = std::clamp<double>((double)(st.winHi - st.winLo) * BW, 1000.0, BW);
+        gui::waterfall.setViewBandwidth(width);
+        gui::waterfall.setViewOffset((0.5 * (double)(st.winLo + st.winHi) - 0.5) * BW);
+        gui::mainWindow.setViewBandwidthSlider((float)sqrt(std::clamp<double>((width - 1000.0) / (BW - 1000.0), 0.0, 1.0)));
     }
 
     // The quick buttons of the main window and this menu show and change the same state
@@ -757,6 +807,7 @@ private:
         if (lastRfiLog != m) {
             lastRfiLog = m;
             dbg("%s", m);
+            if (gui::waterfall.subtractRfi) { reportDue = ImGui::GetTime() + 2.0; } // a report once the new picture has settled
         }
     }
     std::string lastRfiLog;
@@ -801,8 +852,14 @@ private:
 
     // [FEATURE] The sweep trusts only the "useful window" of every capture: the part from winLo to winHi (fractions of the bandwidth,
     // 0 = the lowest frequency of the capture). It does not have to be symmetric: its center is offset from the tuned center.
-    static double usableWidth(const Settings& S, double BW) { return std::max<double>(1000.0, (double)(S.winHi - S.winLo) * BW); }
-    static double usableOffset(const Settings& S, double BW) { return (0.5 * (double)(S.winLo + S.winHi) - 0.5) * BW; }
+    static double usableWidth(const Settings& S, double BW) {
+        const double lo = S.winSweep ? (double)S.winLo : 0.10, hi = S.winSweep ? (double)S.winHi : 0.90;
+        return std::max<double>(1000.0, (hi - lo) * BW);
+    }
+    static double usableOffset(const Settings& S, double BW) {
+        const double lo = S.winSweep ? (double)S.winLo : 0.10, hi = S.winSweep ? (double)S.winHi : 0.90;
+        return (0.5 * (lo + hi) - 0.5) * BW;
+    }
 
     // Distance between two neighbouring windows. With skipDC the DC spike of one capture has to lie inside the next window, otherwise
     // the windows just touch (or overlap by the skipped width when the spike sits right at an edge).
@@ -1162,6 +1219,16 @@ private:
             ImGui::LeftLabel("Margin (dB)");
             ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
             ch |= ImGui::SliderFloat("##br_rfim", &st.rfiMarginDb, 0.0f, 20.0f, "%.0f");
+            ImGui::LeftLabel("Line sensitivity (dB)");
+            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+            ch |= ImGui::SliderFloat("##br_rfisnr", &st.rfiRecordSnr, 3.0f, 20.0f, "%.0f");
+            ImGui::TextWrapped("A recording keeps the lines that stand at least this much above the noise. Lower it to catch weaker lines (too low: noise bumps).");
+            if (ImGui::Button("Sweep range = what is on the screen##br_rfiscr", ImVec2(w, 0))) {
+                const double vc = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset();
+                st.startFreq = std::max<double>(0.0, floor((vc - (gui::waterfall.getViewBandwidth() / 2.0)) / 1000.0) * 1000.0);
+                st.stopFreq = std::max<double>(0.0, ceil((vc + (gui::waterfall.getViewBandwidth() / 2.0)) / 1000.0) * 1000.0);
+                ch = true;
+            }
             static bool merge = false;
             ImGui::Checkbox("Add to the existing snapshot (merge)##br_rfimerge", &merge);
             if (!_this->confirmRfi) {
@@ -1309,6 +1376,7 @@ private:
                 if (ov >= 0.98) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz covers the whole screen.", sLo / 1e6, sHi / 1e6); }
                 else if (ov > 0.0) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Snapshot %.3f-%.3f MHz covers only %d%% of the screen (%.3f-%.3f MHz).", sLo / 1e6, sHi / 1e6, (int)(ov * 100.0), vLo / 1e6, vHi / 1e6); }
                 else { ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz does NOT cover the screen (%.3f-%.3f MHz): nothing is subtracted here.", sLo / 1e6, sHi / 1e6, vLo / 1e6, vHi / 1e6); }
+                if (ImGui::Button("Write a subtraction report to the debug log##br_rfirep", ImVec2(w, 0))) { _this->reportDue = ImGui::GetTime() + 0.2; }
                 const float nowGain = rtlGetGain();
                 if (sGain >= 0.0f && nowGain >= 0.0f && fabsf(nowGain - sGain) >= 0.5f) {
                     ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Gain differs: snapshot %.1f dB, now %.1f dB. Better record the snapshot again.", sGain, nowGain);
@@ -1328,32 +1396,42 @@ private:
                 st.autoRangeOn = !st.autoRangeOn;
                 ch = true;
             }
-            if (toggle("Window: only the useful part is shown (tap to turn off)##br_winmask", "Show only the useful window##br_winmask", st.winMask)) {
-                st.winMask = !st.winMask;
+            // The "3/4" button: zooms the screen to the part of the receiver band where the readings are real
+            if (toggle("Zoomed to the useful window (tap to turn off)##br_winfit", "Show only the useful window (zoom)##br_winfit", st.winFit)) {
+                st.winFit = !st.winFit;
                 ch = true;
             }
-            if (ImGui::CollapsingHeader("Display helpers##br_hdh")) {
+            {
                 int lo = (int)lroundf(st.winLo * 100.0f);
                 int hi = (int)lroundf(st.winHi * 100.0f);
-                ImGui::LeftLabel("Window from (%)");
+                ImGui::LeftLabel("Window start (0-100)");
                 ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-                if (ImGui::SliderInt("##br_wlo", &lo, 0, 90)) {
+                if (ImGui::SliderInt("##br_wlo", &lo, 0, 98)) {
                     st.winLo = (float)lo / 100.0f;
-                    if (st.winHi < st.winLo + 0.05f) { st.winHi = st.winLo + 0.05f; }
+                    if (st.winHi < st.winLo + 0.02f) { st.winHi = st.winLo + 0.02f; }
                     ch = true;
                 }
-                ImGui::LeftLabel("Window to (%)");
+                ImGui::LeftLabel("Window end (0-100)");
                 ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-                if (ImGui::SliderInt("##br_whi", &hi, 10, 100)) {
+                if (ImGui::SliderInt("##br_whi", &hi, 2, 100)) {
                     st.winHi = (float)hi / 100.0f;
-                    if (st.winLo > st.winHi - 0.05f) { st.winLo = st.winHi - 0.05f; }
+                    if (st.winLo > st.winHi - 0.02f) { st.winLo = st.winHi - 0.02f; }
                     ch = true;
                 }
-                ImGui::TextWrapped("The sweep trusts only this window of every capture: the receiver is tuned so that the windows cover the range.");
+                const float bw3 = (w - (2.0f * ImGui::GetStyle().ItemSpacing.x)) / 3.0f;
+                if (ImGui::Button("60-80##br_wp1", ImVec2(bw3, 0))) { st.winLo = 0.60f; st.winHi = 0.80f; ch = true; }
+                ImGui::SameLine();
+                if (ImGui::Button("70-80##br_wp2", ImVec2(bw3, 0))) { st.winLo = 0.70f; st.winHi = 0.80f; ch = true; }
+                ImGui::SameLine();
+                if (ImGui::Button("Full (0-100)##br_wp3", ImVec2(bw3, 0))) { st.winLo = 0.0f; st.winHi = 1.0f; ch = true; }
+                ch |= ImGui::Checkbox("The sweep trusts this window too##br_winsweep", &st.winSweep);
+                ImGui::TextWrapped("The axis of the whole receiver band: 0 is its left edge (the lowest frequency), 100 the right edge. Zooming only changes what is shown: everything else is still received and processed. A sweep normally trusts 10..90 of every capture; with the box ticked it trusts only this window (many more steps).");
+            }
+            if (ImGui::CollapsingHeader("Display helpers##br_hdh")) {
                 ImGui::LeftLabel("Auto span min (dB)");
                 ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
                 ch |= ImGui::SliderFloat("##br_aspan", &st.autoRangeSpan, 15.0f, 60.0f, "%.0f");
-                ImGui::TextWrapped("The window is a part of the receiver band: 0%% is the lowest frequency of the capture, 100%% the highest. Outside of it the graph and the waterfall are covered.");
+                ImGui::TextWrapped("Auto Min/Max keeps the noise floor at the bottom and the strongest peaks near the top of what is on the screen.");
             }
             _this->applyViewHelpers();
         }
@@ -2829,7 +2907,7 @@ private:
         // Recording the interference snapshot: store the lines, give the receiver back and stop here
         if (recordRfi) {
             const double tolRfi = std::max<double>(1500.0, 2.0 * cellHz);
-            std::vector<Peak> lines = findPeaks(level, f0, cellHz, 400, std::max<double>(2000.0, 2.0 * cellHz), std::max<float>(S.minSnrDb, 10.0f));
+            std::vector<Peak> lines = findPeaks(level, f0, cellHz, 400, std::max<double>(2000.0, 2.0 * cellHz), S.rfiRecordSnr);
             const float gNow = rtl ? rtlGetGain() : -1.0f;
             {
                 std::lock_guard<std::mutex> lck(rfiMtx);
@@ -2877,6 +2955,19 @@ private:
             dbg("%s", m);
             {
                 std::lock_guard<std::mutex> lck(rfiMtx);
+                for (const RfiLine& l : rfi.lines) { dbg("  snapshot line %.4f MHz  %.1f dB", l.freq / 1e6, l.level); }
+                {
+                    // The recorded level in 8 parts of the range: where the receiver itself makes noise
+                    const size_t N = rfiProf.db10.size();
+                    for (int k = 0; k < 8 && N >= 16; k++) {
+                        std::vector<float> v;
+                        const size_t a = (N * (size_t)k) / 8, e = (N * (size_t)(k + 1)) / 8;
+                        for (size_t i = a; i < e; i++) { if (rfiProf.db10[i] != INT16_MIN) { v.push_back((float)rfiProf.db10[i] / 10.0f); } }
+                        if (v.empty()) { dbg("  part %d: no data (the skipped DC spike?)", k + 1); continue; }
+                        std::sort(v.begin(), v.end());
+                        dbg("  part %d  %.4f-%.4f MHz: recorded noise %.1f dB, highest %.1f dB", k + 1, (rfiProf.f0 + (rfiProf.step * (double)a)) / 1e6, (rfiProf.f0 + (rfiProf.step * (double)e)) / 1e6, v[v.size() / 2], v.back());
+                    }
+                }
                 dbg("SNAPSHOT RESULT: %d lines, broad profile %d bins of %.0f Hz (%.4f-%.4f MHz), recorded at gain %.1f dB; the graph subtraction is %s",
                     (int)rfi.lines.size(), (int)rfiProf.db10.size(), rfiProf.step, rfiProf.f0 / 1e6, (rfiProf.f0 + (rfiProf.step * (double)rfiProf.db10.size())) / 1e6, rfi.gain,
                     st.rfiGraph ? "ON (button)" : "off (press the Graph button to see it)");

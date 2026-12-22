@@ -205,6 +205,10 @@ namespace ImGui {
         // is on) for the automatic Min/Max: the noise floor (25th percentile) and the strongest peaks (99.5th percentile).
         bool measureLevels(float& floorDb, float& peakDb);
 
+        // [FEATURE] A text report on what the snapshot subtraction does to the spectrum that is on the screen right now: levels before
+        // and after in 8 parts of the screen, what is left standing after it and why it was not subtracted. For the debug log.
+        std::vector<std::string> subtractionReport();
+
         // [FEATURE] Mirror images are not mirrored about the displayed center but about a point a few kHz below it. The offset
         // is learned the first time an image is recognised (center moved) and then used to flag images in a still picture.
         double imageAxisOffset = 0.0; // Hz, the mirror axis is at (center - imageAxisOffset)
