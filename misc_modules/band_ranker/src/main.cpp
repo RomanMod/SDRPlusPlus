@@ -7,6 +7,7 @@
 #include <gui/tuner.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
+#include <version.h>
 #include <algorithm>
 #ifdef __ANDROID__
 #include <android_backend.h>
@@ -227,6 +228,8 @@ struct Settings {
     bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
+    bool rfiWipe = true;        // remove everything that was recorded (flat line), instead of subtracting power
+    float rfiWipeMarginDb = 10.0f; // what is this much above the record stays visible
     float rfiRecordSnr = 6.0f; // the weakest line (dB over the local noise) that a snapshot recording keeps
     float rfiStrength = 1.0f; // how much of the broad interference (humps, raised noise) of the snapshot is subtracted on the graph, 0..1
     int passes = 1; // sweeps in alternating directions (up, down, up...); the results of the passes are combined
@@ -250,7 +253,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["winFit"] = winFit; j["winSweep"] = winSweep; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["rfiRecordSnr"] = rfiRecordSnr; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["winFit"] = winFit; j["winSweep"] = winSweep; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["rfiRecordSnr"] = rfiRecordSnr; j["rfiWipe"] = rfiWipe; j["rfiWipeMarginDb"] = rfiWipeMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -267,7 +270,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "winFit", winFit); get(j, "winSweep", winSweep); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "rfiRecordSnr", rfiRecordSnr); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "winFit", winFit); get(j, "winSweep", winSweep); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "rfiRecordSnr", rfiRecordSnr); get(j, "rfiWipe", rfiWipe); get(j, "rfiWipeMarginDb", rfiWipeMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -279,6 +282,7 @@ struct Settings {
         rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
         rfiStrength = std::clamp<float>(rfiStrength, 0.0f, 1.0f);
         rfiRecordSnr = std::clamp<float>(rfiRecordSnr, 3.0f, 20.0f);
+        rfiWipeMarginDb = std::clamp<float>(rfiWipeMarginDb, 3.0f, 30.0f);
         winMask = false; // the covering of the unreliable parts is no longer offered: the window is shown by zooming in on it
         winLo = std::clamp<float>(winLo, 0.0f, 0.98f);
         winHi = std::clamp<float>(winHi, winLo + 0.02f, 1.0f);
@@ -366,6 +370,56 @@ private:
         ((BandRankerModule*)ctx)->driftTick();
         ((BandRankerModule*)ctx)->applyWindowFit();
         ((BandRankerModule*)ctx)->tickReport();
+        ((BandRankerModule*)ctx)->tickPeaks();
+    }
+
+    // Peaks that appear and disappear are noted as they happen (checked twice a second), so a signal that is switched on shows up in
+    // the log by itself
+    struct SeenPeak {
+        double freq;
+        float level;
+        int hits;
+        double last;
+        bool logged;
+    };
+    std::vector<SeenPeak> seenPeaks;
+    double lastPeakCheck = 0.0;
+    double peakViewKey = 0.0;
+    void tickPeaks() {
+        if (!debugOn) { seenPeaks.clear(); return; }
+        const double now = ImGui::GetTime();
+        if (now - lastPeakCheck < 0.5) { return; }
+        lastPeakCheck = now;
+        const double view = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset() + (3.0 * gui::waterfall.getViewBandwidth()) +
+                            (gui::waterfall.subtractRfi ? 1.0 : 0.0);
+        if (fabs(view - peakViewKey) > 0.5) {
+            // Retuned, zoomed or the subtraction switched: start over, the peaks of the new picture are listed again
+            peakViewKey = view;
+            seenPeaks.clear();
+            dbg("PEAKS: the view changed (center %.4f MHz, subtraction %s)", gui::waterfall.getCenterFrequency() / 1e6, gui::waterfall.subtractRfi ? "ON" : "off");
+        }
+        const double tol = std::max<double>(3000.0, gui::waterfall.getViewBandwidth() / 300.0);
+        for (const auto& p : gui::waterfall.standingPeaks()) {
+            SeenPeak* hit = NULL;
+            for (SeenPeak& q : seenPeaks) {
+                if (fabs(q.freq - p.first) <= tol) { hit = &q; break; }
+            }
+            if (hit == NULL) {
+                if (seenPeaks.size() < 32) { seenPeaks.push_back({ p.first, p.second, 1, now, false }); }
+                continue;
+            }
+            hit->hits++;
+            hit->last = now;
+            hit->level = std::max<float>(hit->level, p.second);
+            if (!hit->logged && hit->hits >= 3) { // seen for about a second: not a flash of noise
+                hit->logged = true;
+                dbg("PEAK APPEARED: %.5f MHz  %.1f dB", hit->freq / 1e6, hit->level);
+            }
+        }
+        for (const SeenPeak& q : seenPeaks) {
+            if (q.logged && now - q.last > 3.0) { dbg("PEAK GONE: %.5f MHz (highest %.1f dB)", q.freq / 1e6, q.level); }
+        }
+        seenPeaks.erase(std::remove_if(seenPeaks.begin(), seenPeaks.end(), [&](const SeenPeak& q) { return now - q.last > (q.logged ? 3.0 : 1.2); }), seenPeaks.end());
     }
 
     // The debug log gets a report on the subtraction: 2 s after it is switched on, then every 30 s while it is on, and on the button
@@ -380,6 +434,22 @@ private:
         reportDue = 0.0;
         lastReport = now;
         dbg("SUBTRACTION REPORT");
+        {
+            bool iq = false;
+            int rate = 0;
+            core::configManager.acquire();
+            if (core::configManager.conf.contains("iqCorrection")) { iq = core::configManager.conf["iqCorrection"]; }
+            if (core::configManager.conf.contains("fftRate")) { rate = core::configManager.conf["fftRate"]; }
+            core::configManager.release();
+            long long age = -1;
+            {
+                std::lock_guard<std::mutex> lck(rfiMtx);
+                if (rfi.t > 0) { age = (long long)time(NULL) - (long long)rfi.t; }
+            }
+            dbg("conditions: app %s, center %.4f MHz, bandwidth %.0f Hz, gain %.1f dB, IQ correction %s, graph %.0f..%.0f dB, %d lines/s, snapshot recorded %lld s ago",
+                VERSION_STR, gui::waterfall.getCenterFrequency() / 1e6, gui::waterfall.getBandwidth(), rtlGetGain(), iq ? "ON" : "off",
+                gui::waterfall.getFFTMin(), gui::waterfall.getFFTMax(), rate, age);
+        }
         for (const std::string& l : gui::waterfall.subtractionReport()) { dbg("%s", l.c_str()); }
     }
 
@@ -414,6 +484,11 @@ private:
     // The quick buttons of the main window and this menu show and change the same state
     void syncShift() {
         auto& mw = gui::mainWindow;
+        if (mw.autoRangeChanged) { // "Auto inf" was tapped in the side panel: it is the same switch as in this menu
+            mw.autoRangeChanged = false;
+            st.autoRangeOn = mw.autoRange;
+            saveCurrent();
+        }
         if (mw.shiftChanged) {
             mw.shiftChanged = false;
             const bool settingsChanged = (st.driftSpeedId != mw.shiftSpeedId) || (st.driftMode != mw.shiftMode);
@@ -532,6 +607,7 @@ private:
         double f0 = 0.0;
         double step = 0.0;
         std::vector<int16_t> db10; // INT16_MIN = no data in this bin
+        std::vector<int16_t> full10; // the highest recorded level of the bin, lines included (for wiping)
     };
     RfiProfile rfiProf; // guarded by rfiMtx
 
@@ -587,6 +663,15 @@ private:
             const float m = t[c / 2]; // running median of up to 3 bins: one-bin lines disappear
             p.db10[b] = (int16_t)std::clamp<long>(lrintf(m * 10.0f), -32000, 32000);
         }
+        // The full level, peaks included
+        p.full10.assign(nb, INT16_MIN);
+        for (size_t b = 0; b < nb; b++) {
+            const size_t a = (size_t)floor((double)b * p.step / cellHz);
+            const size_t e = std::min<size_t>(nc, (size_t)ceil((double)(b + 1) * p.step / cellHz));
+            float m = -1000.0f;
+            for (size_t i = a; i < e; i++) { m = std::max<float>(m, levelIn[i]); }
+            if (m > -500.0f) { p.full10[b] = (int16_t)std::clamp<long>(lrintf(m * 10.0f), -32000, 32000); }
+        }
         return p;
     }
 
@@ -610,6 +695,14 @@ private:
         };
         put(dst);
         put(add);
+        out.full10.assign((size_t)n, INT16_MIN); // INT16_MIN is the smallest value: max() keeps the data
+        for (const RfiProfile* src : { (const RfiProfile*)&dst, &add }) {
+            const long off = lround((src->f0 - e0) / out.step);
+            for (size_t i = 0; i < src->full10.size(); i++) {
+                const long k = off + (long)i;
+                if (k >= 0 && k < n) { out.full10[(size_t)k] = std::max<int16_t>(out.full10[(size_t)k], src->full10[i]); }
+            }
+        }
         dst = out;
     }
 
@@ -664,11 +757,15 @@ private:
         if (f == NULL) { return; }
         char magic[4] = { 0, 0, 0, 0 };
         uint32_t cnt = 0;
-        bool ok = (fread(magic, 1, 4, f) == 4) && (memcmp(magic, "BRP1", 4) == 0) && (fread(&n.f0, sizeof(double), 1, f) == 1) &&
+        bool ok = (fread(magic, 1, 4, f) == 4) && (memcmp(magic, "BRP1", 4) == 0 || memcmp(magic, "BRP2", 4) == 0) && (fread(&n.f0, sizeof(double), 1, f) == 1) &&
                   (fread(&n.step, sizeof(double), 1, f) == 1) && (fread(&cnt, sizeof(uint32_t), 1, f) == 1) && (cnt > 0) && (cnt <= 5000000) && (n.step > 0.0);
         if (ok) {
             n.db10.resize(cnt);
             ok = (fread(n.db10.data(), sizeof(int16_t), cnt, f) == cnt);
+        }
+        if (ok && magic[3] == '2') {
+            n.full10.resize(cnt);
+            ok = (fread(n.full10.data(), sizeof(int16_t), cnt, f) == cnt);
         }
         fclose(f);
         if (!ok) { return; }
@@ -686,11 +783,12 @@ private:
         FILE* f = fopen(rfiProfilePath().c_str(), "wb");
         if (f == NULL) { return; }
         const uint32_t cnt = (uint32_t)c.db10.size();
-        fwrite("BRP1", 1, 4, f);
+        fwrite(c.full10.size() == c.db10.size() ? "BRP2" : "BRP1", 1, 4, f);
         fwrite(&c.f0, sizeof(double), 1, f);
         fwrite(&c.step, sizeof(double), 1, f);
         fwrite(&cnt, sizeof(uint32_t), 1, f);
         fwrite(c.db10.data(), sizeof(int16_t), cnt, f);
+        if (c.full10.size() == c.db10.size()) { fwrite(c.full10.data(), sizeof(int16_t), cnt, f); }
         fclose(f);
     }
     bool rfiRecord = false;  // the next sweep records the snapshot instead of a normal result
@@ -764,6 +862,11 @@ private:
         }
         if (pc.step > 0.0 && !pc.db10.empty()) { gui::waterfall.setRfiProfile(excessFromProfile(pc), pc.f0, pc.step); }
         else { gui::waterfall.clearRfiProfile(); }
+        std::vector<float> bg(pc.full10.size(), NAN);
+        for (size_t i = 0; i < pc.full10.size(); i++) {
+            if (pc.full10[i] != INT16_MIN) { bg[i] = (float)pc.full10[i] / 10.0f; }
+        }
+        gui::waterfall.setRfiBackground(bg, pc.f0, pc.step);
     }
 
     // Hands the display helpers (useful window, automatic Min/Max) to the waterfall and the main window. Cheap, called every frame.
@@ -783,6 +886,7 @@ private:
         }
         gui::waterfall.rfiMarginDb = st.rfiMarginDb;
         gui::waterfall.setRfiProfileStrength(st.rfiStrength);
+        gui::waterfall.setRfiWipe(st.rfiWipe, st.rfiWipeMarginDb);
         gui::waterfall.subtractRfi = st.rfiGraph && have;
 
         // What the subtraction works with now (written to the debug log only when it changes)
@@ -1343,6 +1447,7 @@ private:
             }
             gui::waterfall.rfiMarginDb = st.rfiMarginDb;
             gui::waterfall.setRfiProfileStrength(st.rfiStrength);
+            gui::waterfall.setRfiWipe(st.rfiWipe, st.rfiWipeMarginDb);
             if (!have) {
                 ImGui::TextWrapped("Graph: no interference snapshot yet (see Interference of the phone).");
             }
@@ -1376,6 +1481,19 @@ private:
                 if (ov >= 0.98) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz covers the whole screen.", sLo / 1e6, sHi / 1e6); }
                 else if (ov > 0.0) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Snapshot %.3f-%.3f MHz covers only %d%% of the screen (%.3f-%.3f MHz).", sLo / 1e6, sHi / 1e6, (int)(ov * 100.0), vLo / 1e6, vHi / 1e6); }
                 else { ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz does NOT cover the screen (%.3f-%.3f MHz): nothing is subtracted here.", sLo / 1e6, sHi / 1e6, vLo / 1e6, vHi / 1e6); }
+                ch |= ImGui::Checkbox("Remove everything recorded (flat line)##br_rfiwipe", &st.rfiWipe);
+                if (st.rfiWipe) {
+                    ImGui::LeftLabel("Keep if above record (dB)");
+                    ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                    ch |= ImGui::SliderFloat("##br_rfiwm", &st.rfiWipeMarginDb, 3.0f, 30.0f, "%.0f");
+                    bool hasFull;
+                    {
+                        std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                        hasFull = !_this->rfiProf.full10.empty();
+                    }
+                    ImGui::TextWrapped(hasFull ? "Record the snapshot with everything as it will be used (antenna connected), only your own signal OFF."
+                                               : "This snapshot was recorded by an older version: record it again.");
+                }
                 if (ImGui::Button("Write a subtraction report to the debug log##br_rfirep", ImVec2(w, 0))) { _this->reportDue = ImGui::GetTime() + 0.2; }
                 const float nowGain = rtlGetGain();
                 if (sGain >= 0.0f && nowGain >= 0.0f && fabsf(nowGain - sGain) >= 0.5f) {

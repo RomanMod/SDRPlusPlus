@@ -15,6 +15,7 @@ class MainWindow {
 public:
     void init();
     void draw();
+    void drawSidePanel();
     void setViewBandwidthSlider(float bandwidth);
     bool sdrIsRunning();
     void setFirstMenuRender();
@@ -39,6 +40,8 @@ public:
     int shiftDir = 0;              // -1 back, 0 stopped, +1 forward
     int shiftSpeedId = 4;          // index into the speed list, chosen in the menu of the middle button (hold it)
     int shiftMode = 0;             // 0 = the whole scale moves, 1 = only the tuned frequency
+    bool sidePanelOpen = true;     // the panel at the right with the sliders and quick buttons can be folded away
+    bool autoRangeChanged = false; // "Auto ∞" was tapped in the side panel; the module that stores the setting reads and clears it
     bool shiftChanged = false;     // the buttons changed something; the module reads it and clears the flag
     static constexpr int shiftSpeedCount = 11;
     static const char* shiftSpeedLabel(int id);

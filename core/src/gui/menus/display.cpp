@@ -56,6 +56,27 @@ namespace displaymenu {
         gui::waterfall.setSNRSmoothingSpeed(std::min<float>((float)snrSmoothingSpeed / (float)(fftRate * 10.0f), 1.0f));
     }
 
+    bool getFFTHold() { return fftHold; }
+
+    void setFFTHold(bool on) {
+        fftHold = on;
+        gui::waterfall.setFFTHold(fftHold);
+        core::configManager.acquire();
+        core::configManager.conf["fftHold"] = fftHold;
+        core::configManager.release(true);
+    }
+
+    int getFFTRate() { return fftRate; }
+
+    void setFFTRate(int rate) {
+        fftRate = std::clamp<int>(rate, 1, 100);
+        sigpath::iqFrontEnd.setFFTRate(fftRate);
+        updateFFTSpeeds();
+        core::configManager.acquire();
+        core::configManager.conf["fftRate"] = fftRate;
+        core::configManager.release(true);
+    }
+
     void init() {
         // Define FFT sizes
         fftSizes.define(524288, "524288", 524288);

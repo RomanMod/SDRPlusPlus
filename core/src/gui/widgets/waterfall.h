@@ -209,6 +209,21 @@ namespace ImGui {
         // and after in 8 parts of the screen, what is left standing after it and why it was not subtracted. For the debug log.
         std::vector<std::string> subtractionReport();
 
+        // [FEATURE] The peaks standing 10 dB or more over the noise on the graph as it is shown (after the subtraction when that is on),
+        // the strongest first, at most 8: (frequency, level). The debug log notes when one appears or disappears.
+        std::vector<std::pair<double, float>> standingPeaks();
+
+        // [FEATURE] "Hold ∞": the highest level every point of the graph has had since it was switched on, in its own colour. It does
+        // not decay (the ordinary FFT Hold does). It follows the spectrum when the center is shifted and starts over on a zoom.
+        void setMaxHold(bool on);
+        bool getMaxHold() { return maxHold; }
+
+        // [FEATURE] "Remove everything that was recorded": levelDb[i] is the full recorded level (peaks included, NaN = no data) of the
+        // bin [f0 + i*stepHz, +stepHz). With wiping on, a pixel that is not more than marginDb above the record is drawn at the noise
+        // floor, so only what is new (or clearly stronger than when recorded) stays on the graph and the waterfall.
+        void setRfiBackground(const std::vector<float>& levelDb, double f0, double stepHz);
+        void setRfiWipe(bool on, float marginDb);
+
         // [FEATURE] Mirror images are not mirrored about the displayed center but about a point a few kHz below it. The offset
         // is learned the first time an image is recognised (center moved) and then used to flag images in a still picture.
         double imageAxisOffset = 0.0; // Hz, the mirror axis is at (center - imageAxisOffset)
@@ -441,6 +456,16 @@ namespace ImGui {
             std::chrono::steady_clock::time_point last;
         };
         std::vector<StickyPeak> peakSticky;
+        // [FEATURE] One label at the top of the graph per peak frequency; kept still so that it can be read
+        struct LabelSlot {
+            double freq;
+            float level;   // shown in the label
+            float pending; // highest level since the label was last rewritten
+            int kind;
+            std::chrono::steady_clock::time_point seen;
+            std::chrono::steady_clock::time_point textAt;
+        };
+        std::vector<LabelSlot> labelSlots;
         static constexpr int kMaxPeakCands = 256;
         static constexpr int kMaxPeakLabels = 8;
         std::vector<float> normProfile;
@@ -460,6 +485,17 @@ namespace ImGui {
         double rfiProfF0 = 0.0;
         double rfiProfStep = 0.0;
         float rfiProfStrength = 1.0f;
+        std::vector<float> rfiBg; // the full recorded level, for wiping
+        bool maxHold = false;
+        std::vector<float> maxHoldBuf;
+        double maxHoldLow = 0.0;
+        double maxHoldBw = 0.0;
+        int maxHoldKey = -1;
+        void drawMaxHold(const float* shown, float scaleFactor);
+        double rfiBgF0 = 0.0;
+        double rfiBgStep = 0.0;
+        bool rfiWipe = true;
+        float rfiWipeMargin = 10.0f;
         std::vector<float> rfiTrace;
         std::vector<float> rfiHold;
         std::vector<float> rfiWfTmp;     // a waterfall line with the interference subtracted (used by the DSP thread only)

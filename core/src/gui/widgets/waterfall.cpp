@@ -350,6 +350,7 @@ namespace ImGui {
         }
 
         // [FEATURE] Level line, markers and their panel (on top of everything else in the graph)
+        drawMaxHold(dataOK ? traceBuf : NULL, scaleFactor);
         drawOverlay(dataOK ? traceBuf : NULL, scaleFactor, dataOK);
 
         FFTRedrawArgs args;
@@ -561,6 +562,42 @@ namespace ImGui {
             return true;
         }
         return false;
+    }
+
+    void WaterFall::setMaxHold(bool on) {
+        maxHold = on;
+        maxHoldBuf.clear();
+    }
+
+    void WaterFall::drawMaxHold(const float* shown, float scaleFactor) {
+        if (!maxHold || shown == NULL || dataWidth < 2 || viewBandwidth <= 0.0) { return; }
+        const int key = subtractRfi ? (rfiVersion + 1) : 0; // the subtraction was switched or changed: start over
+        const double pxHz = viewBandwidth / (double)dataWidth;
+        if ((int)maxHoldBuf.size() != dataWidth || fabs(maxHoldBw - viewBandwidth) > 1.0 || key != maxHoldKey) {
+            maxHoldBuf.assign((size_t)dataWidth, -1000.0f);
+            maxHoldLow = lowerFreq;
+            maxHoldBw = viewBandwidth;
+            maxHoldKey = key;
+        }
+        // The view was moved (not zoomed): the held values move with their frequencies
+        const long off = lround((lowerFreq - maxHoldLow) / pxHz);
+        if (off != 0) {
+            std::vector<float> moved((size_t)dataWidth, -1000.0f);
+            for (long i = 0; i < dataWidth; i++) {
+                if (i + off >= 0 && i + off < dataWidth) { moved[(size_t)i] = maxHoldBuf[(size_t)(i + off)]; }
+            }
+            maxHoldBuf.swap(moved);
+            maxHoldLow += (double)off * pxHz;
+        }
+        const ImU32 col = IM_COL32(255, 140, 30, 235);
+        float prevY = -1.0f;
+        for (int i = 0; i < dataWidth; i++) {
+            if (shown[i] > maxHoldBuf[(size_t)i]) { maxHoldBuf[(size_t)i] = shown[i]; }
+            if (maxHoldBuf[(size_t)i] <= -999.0f) { prevY = -1.0f; continue; }
+            const float y = std::clamp<float>(fftAreaMax.y - ((maxHoldBuf[(size_t)i] - fftMin) * scaleFactor), fftAreaMin.y + 1.0f, fftAreaMax.y - 1.0f);
+            if (prevY >= 0.0f) { window->DrawList->AddLine(ImVec2(fftAreaMin.x + (float)(i - 1), prevY), ImVec2(fftAreaMin.x + (float)i, y), col, style::uiScale); }
+            prevY = y;
+        }
     }
 
     void WaterFall::drawOverlay(const float* shown, float scaleFactor, bool dataOK) {
@@ -869,8 +906,6 @@ namespace ImGui {
         const float fontSize = ImGui::GetFontSize();
         const float pad = 0.25f * fontSize;
         const float markerH = 0.5f * fontSize;
-        const float topReserve = 1.4f * fontSize; // keep the top strip free for bookmark labels (Frequency Manager)
-        const bool twoLine = ((float)n < (40.0f * fontSize)); // narrow (phone portrait) screens: freq and level on two lines
         const double horizScale = (double)n / viewBandwidth;
         const double pxHz = viewBandwidth / (double)n;
         const bool haveRaw = (rawFFTs != NULL && rawFFTSize >= 3 && fftLines > 0 && wholeBandwidth > 0.0);
@@ -881,16 +916,11 @@ namespace ImGui {
         if (haveRaw) { getViewBins(binStart, binSize); }
         const double binsPerPx = binSize / (double)n;
 
-        struct Placed {
-            float cx;
-            float w;
-        };
-        Placed placed[kMaxPeakLabels];
-        int placedCount = 0;
         int checked = 0;
 
+        const auto nowLbl = std::chrono::steady_clock::now();
         for (const PeakCand& pc : peakCands) {
-            if (placedCount >= kMaxPeakLabels || checked++ >= 48) { break; }
+            if (checked++ >= 48) { break; }
 
             // 4. Exact frequency / level of the peak
             double freq = lowerFreq + (((double)pc.px + 0.5) * pxHz);
@@ -930,28 +960,7 @@ namespace ImGui {
                 freq = centerFreq + ((((double)k0 + delta) - ((double)rawFFTSize / 2.0)) * binHz);
             }
 
-            // 5. Text
-            char fbuf[40], dbuf[24], one[72];
-            formatPeakFreq(freq, resHz, fbuf, sizeof(fbuf));
-            if (pc.kind == 1) { strncat(fbuf, " image?", sizeof(fbuf) - strlen(fbuf) - 1); }
-            else if (pc.kind == 2) { strncat(fbuf, " DC/LO?", sizeof(fbuf) - strlen(fbuf) - 1); }
-            snprintf(dbuf, sizeof(dbuf), "%.0f dB", level);
-            ImVec2 s1, s2(0, 0), box;
-            if (twoLine) {
-                s1 = ImGui::CalcTextSize(fbuf);
-                s2 = ImGui::CalcTextSize(dbuf);
-                box = ImVec2(std::max<float>(s1.x, s2.x), s1.y + s2.y);
-            }
-            else {
-                snprintf(one, sizeof(one), "%s / %s", fbuf, dbuf);
-                s1 = ImGui::CalcTextSize(one);
-                box = s1;
-            }
-            const float w = box.x + (2.0f * pad);
-            const float h = box.y + (2.0f * pad);
-            if (w > (float)n - 4.0f) { continue; }
-
-            // 6. Horizontal position: same double formula as the frequency grid, then clamped to the plot
+            // 5. Feed the label of this frequency (the labels themselves live at the top of the graph and are drawn below)
             const float xPeak = fftAreaMin.x + (float)((freq - lowerFreq) * horizScale);
             if (xPeak < fftAreaMin.x || xPeak > fftAreaMax.x) { continue; }
             if (windowMask && viewBandwidth > 0.0) {
@@ -959,47 +968,84 @@ namespace ImGui {
                 windowXRange(lowerFreq, viewBandwidth, centerFreq, wholeBandwidth, fftAreaMin.x, fftAreaMax.x, windowLo, windowHi, xa, xb);
                 if (xPeak < xa || xPeak > xb) { continue; }
             }
-            const float left = std::clamp<float>(xPeak - (w * 0.5f), fftAreaMin.x + 2.0f, fftAreaMax.x - w - 2.0f);
-            const float cx = left + (w * 0.5f);
+            LabelSlot* slot = NULL;
+            for (LabelSlot& sl : labelSlots) {
+                if (fabs(sl.freq - freq) <= std::max<double>(4.0 * pxHz, 1500.0)) { slot = &sl; break; }
+            }
+            if (slot != NULL) {
+                slot->pending = std::max<float>(slot->pending, level);
+                slot->seen = nowLbl;
+                slot->kind = pc.kind;
+            }
+            else if (labelSlots.size() < 32) {
+                LabelSlot sl;
+                sl.freq = freq;
+                sl.level = level;
+                sl.pending = level;
+                sl.kind = pc.kind;
+                sl.seen = nowLbl;
+                sl.textAt = nowLbl;
+                labelSlots.push_back(sl);
+            }
+        }
 
-            // 7. No overlap with already placed (higher) labels
-            bool ok = true;
-            for (int p = 0; p < placedCount; p++) {
-                const float minSep = std::max<float>(1.3f * std::max<float>(w, placed[p].w), 110.0f * style::uiScale);
-                if (fabsf(cx - placed[p].cx) < minSep) { ok = false; break; }
+        // 6. A label stays for 2 s after its peak was last seen; the level in it changes at most once a second (the highest of that second)
+        labelSlots.erase(std::remove_if(labelSlots.begin(), labelSlots.end(),
+                                        [&](const LabelSlot& sl) { return nowLbl - sl.seen > std::chrono::milliseconds(2000) || sl.freq < lowerFreq || sl.freq > upperFreq; }),
+                         labelSlots.end());
+        for (LabelSlot& sl : labelSlots) {
+            if (nowLbl - sl.textAt < std::chrono::milliseconds(1000)) { continue; }
+            if (sl.pending > -999.0f) { sl.level = sl.pending; }
+            sl.pending = -1000.0f;
+            sl.textAt = nowLbl;
+        }
+
+        // 7. Fixed place at the top of the graph, at most two rows. The older label keeps its place, so nothing jumps around.
+        struct Box {
+            float left, right, top, bottom;
+        };
+        Box boxes[kMaxPeakLabels];
+        int count = 0;
+        float toolsRight = -1.0f, toolsBottom = -1.0f; // the Tools buttons at the top left must stay free
+        for (const ToolBtn& b : toolBtns) {
+            toolsRight = std::max<float>(toolsRight, b.b.x);
+            toolsBottom = std::max<float>(toolsBottom, b.b.y);
+        }
+        for (const LabelSlot& sl : labelSlots) {
+            if (count >= kMaxPeakLabels) { break; }
+            char fbuf[48], dbuf[24];
+            formatPeakFreq(sl.freq, resHz, fbuf, sizeof(fbuf));
+            if (sl.kind == 1) { strncat(fbuf, " image?", sizeof(fbuf) - strlen(fbuf) - 1); }
+            else if (sl.kind == 2) { strncat(fbuf, " DC/LO?", sizeof(fbuf) - strlen(fbuf) - 1); }
+            snprintf(dbuf, sizeof(dbuf), "%.0f dB", sl.level);
+            const ImVec2 s1 = ImGui::CalcTextSize(fbuf);
+            const ImVec2 s2 = ImGui::CalcTextSize(dbuf);
+            const float w = std::max<float>(s1.x, s2.x) + (2.0f * pad);
+            const float h = s1.y + s2.y + pad;
+            if (w > (float)n - 4.0f) { continue; }
+            const float x = fftAreaMin.x + (float)((sl.freq - lowerFreq) * horizScale);
+            const float left = std::clamp<float>(x - (w * 0.5f), fftAreaMin.x + 2.0f, fftAreaMax.x - w - 2.0f);
+            Box bx = { left, left + w, 0.0f, 0.0f };
+            bool ok = false;
+            for (int row = 0; row < 2 && !ok; row++) {
+                bx.top = fftAreaMin.y + 2.0f + ((float)row * (h + markerH + 2.0f));
+                if (bx.left < toolsRight && bx.top < toolsBottom) { bx.top = toolsBottom + 2.0f + ((float)row * (h + markerH + 2.0f)); }
+                bx.bottom = bx.top + h;
+                ok = true;
+                for (int i = 0; i < count; i++) {
+                    if (bx.left < boxes[i].right + pad && bx.right + pad > boxes[i].left && bx.top < boxes[i].bottom && bx.bottom > boxes[i].top) { ok = false; break; }
+                }
             }
             if (!ok) { continue; }
-            placed[placedCount].cx = cx;
-            placed[placedCount].w = w;
-            placedCount++;
-
-            // 8. Vertical position: above the displayed peak
-            float yPeak = fftAreaMax.y - ((shown[pc.px] - fftMin) * scaleFactor);
-            yPeak = std::clamp<float>(yPeak, fftAreaMin.y + 1.0f, fftAreaMax.y);
-            const float bottom = yPeak - markerH - 2.0f;
-            const float top = std::max<float>(bottom - h, fftAreaMin.y + 2.0f + topReserve);
+            boxes[count++] = bx;
 
             // Orange: not a signal (mirror image or a spur that follows the center)
-            const ImU32 markerCol = (pc.kind != 0) ? IM_COL32(255, 150, 60, 255) : IM_COL32(255, 235, 120, 255);
-            window->DrawList->AddTriangleFilled(ImVec2(xPeak, yPeak - 1.0f),
-                                                ImVec2(xPeak - (markerH * 0.5f), yPeak - 1.0f - markerH),
-                                                ImVec2(xPeak + (markerH * 0.5f), yPeak - 1.0f - markerH), markerCol);
-            window->DrawList->AddRectFilled(ImVec2(left, top), ImVec2(left + w, top + h), IM_COL32(0, 0, 0, 170), 3.0f * style::uiScale);
-
-            const ImU32 shadowCol = IM_COL32(0, 0, 0, 255);
-            if (twoLine) {
-                const ImVec2 p1(left + ((w - s1.x) * 0.5f), top + pad);
-                const ImVec2 p2(left + ((w - s2.x) * 0.5f), top + pad + s1.y);
-                window->DrawList->AddText(ImVec2(p1.x + 1.0f, p1.y + 1.0f), shadowCol, fbuf);
-                window->DrawList->AddText(p1, markerCol, fbuf);
-                window->DrawList->AddText(ImVec2(p2.x + 1.0f, p2.y + 1.0f), shadowCol, dbuf);
-                window->DrawList->AddText(p2, markerCol, dbuf);
-            }
-            else {
-                const ImVec2 p1(left + pad, top + pad);
-                window->DrawList->AddText(ImVec2(p1.x + 1.0f, p1.y + 1.0f), shadowCol, one);
-                window->DrawList->AddText(p1, markerCol, one);
-            }
+            const ImU32 markerCol = (sl.kind != 0) ? IM_COL32(255, 150, 60, 255) : IM_COL32(255, 235, 120, 255);
+            window->DrawList->AddRectFilled(ImVec2(bx.left, bx.top), ImVec2(bx.right, bx.bottom), IM_COL32(0, 0, 0, 190), 3.0f * style::uiScale);
+            window->DrawList->AddText(ImVec2(bx.left + ((w - s1.x) * 0.5f), bx.top), markerCol, fbuf);
+            window->DrawList->AddText(ImVec2(bx.left + ((w - s2.x) * 0.5f), bx.top + s1.y), markerCol, dbuf);
+            // a small pointer at the exact frequency, under the label
+            window->DrawList->AddTriangleFilled(ImVec2(x, bx.bottom + markerH), ImVec2(x - (markerH * 0.5f), bx.bottom), ImVec2(x + (markerH * 0.5f), bx.bottom), markerCol);
         }
     }
 
@@ -1087,6 +1133,38 @@ namespace ImGui {
         return true;
     }
 
+    std::vector<std::pair<double, float>> WaterFall::standingPeaks() {
+        std::vector<std::pair<double, float>> out;
+        int w = 0;
+        float* d = acquireLatestFFT(w);
+        if (d == NULL) { return out; }
+        std::vector<float> line(d, d + w);
+        releaseLatestFFT();
+        if (w < 32 || viewBandwidth <= 0.0) { return out; }
+        if (subtractRfi) {
+            std::vector<float> tmp((size_t)w);
+            applyRfiSubtraction(line.data(), tmp.data(), w, rfiCurGain);
+            line.swap(tmp);
+        }
+        std::vector<float> v = line;
+        std::nth_element(v.begin(), v.begin() + (long)(v.size() / 4), v.end());
+        const float floorDb = v[v.size() / 4];
+        std::vector<std::pair<float, int>> cand;
+        for (int i = 3; i < w - 3; i++) {
+            if (line[(size_t)i] < floorDb + 10.0f) { continue; }
+            bool isMax = true;
+            for (int k = -3; k <= 3 && isMax; k++) {
+                if (line[(size_t)(i + k)] > line[(size_t)i]) { isMax = false; }
+            }
+            if (isMax) { cand.push_back({ line[(size_t)i], i }); }
+        }
+        std::sort(cand.begin(), cand.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
+        for (size_t k = 0; k < cand.size() && out.size() < 8; k++) {
+            out.push_back({ lowerFreq + (((double)cand[k].second + 0.5) * viewBandwidth / (double)w), cand[k].first });
+        }
+        return out;
+    }
+
     std::vector<std::string> WaterFall::subtractionReport() {
         std::vector<std::string> out;
         char b[400];
@@ -1124,6 +1202,33 @@ namespace ImGui {
         snprintf(b, sizeof(b), "screen %.4f-%.4f MHz (%d px, %.0f Hz each); subtraction %s, strength %d%%; snapshot: %d lines, profile %s (%.4f-%.4f MHz); gain snapshot %.1f dB, now %.1f dB",
                  lowerFreq / 1e6, upperFreq / 1e6, w, pxHz, subtractRfi ? "ON" : "off", (int)lroundf(strength * 100.0f), (int)lines.size(), haveProf ? "yes" : "none", pF0 / 1e6, pEnd / 1e6, snapGain, rfiCurGain);
         out.push_back(b);
+        std::vector<float> bgCopy;
+        double bgF0, bgStep;
+        bool wipe;
+        float wipeMargin;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            bgCopy = rfiBg;
+            bgF0 = rfiBgF0;
+            bgStep = rfiBgStep;
+            wipe = rfiWipe;
+            wipeMargin = rfiWipeMargin;
+        }
+        if (wipe && !bgCopy.empty()) { snprintf(b, sizeof(b), "mode: remove everything recorded, a pixel stays when it is more than %.0f dB above the record", wipeMargin); }
+        else { snprintf(b, sizeof(b), "mode: power subtraction (%s)", wipe ? "this snapshot has no full record: record it again for the flat-line mode" : "'Remove everything recorded' is off"); }
+        out.push_back(b);
+        // The recorded level at a frequency (highest within 5 kHz, corrected for the gain), -1000 = not recorded
+        auto recorded = [&](double f) {
+            float m = -1000.0f;
+            if (bgStep <= 0.0 || bgCopy.empty()) { return m; }
+            const long a = std::max<long>(0, (long)floor((f - 5000.0 - bgF0) / bgStep));
+            const long e = std::min<long>((long)bgCopy.size(), (long)ceil((f + 5000.0 - bgF0) / bgStep));
+            for (long k = a; k < e; k++) {
+                if (bgCopy[(size_t)k] > m) { m = bgCopy[(size_t)k]; }
+            }
+            if (m > -999.0f && snapGain >= 0.0f && rfiCurGain >= 0.0f) { m += rfiCurGain - snapGain; }
+            return m;
+        };
         double covered = 0.0;
         if (haveProf) { covered = std::max<double>(0.0, std::min<double>(upperFreq, pEnd) - std::max<double>(lowerFreq, pF0)) / viewBandwidth; }
         snprintf(b, sizeof(b), "the snapshot covers %d%% of the screen", (int)lround(covered * 100.0));
@@ -1177,7 +1282,13 @@ namespace ImGui {
                 if (fabs(l.freq - f) < bestD) { bestD = fabs(l.freq - f); ln = &l; }
             }
             std::string why;
-            if (ln != NULL) {
+            if (fabs(f - centerFreq) <= std::max<double>(5000.0, 2.0 * pxHz)) {
+                why = "this is the receiver's own DC spike at the tuned center frequency: it moves with the tuning, so no snapshot can hold it (try IQ Correction in the Source menu)";
+            }
+            else if (rfiWipe && !rfiBg.empty() && rfiBgStep > 0.0 && f >= rfiBgF0 && f < rfiBgF0 + (rfiBgStep * (double)rfiBg.size())) {
+                why = "it rose more than the margin above the recorded background: your signal, or interference that changed since the recording";
+            }
+            else if (ln != NULL) {
                 const float over = p.lvl - ln->level;
                 if (over > rfiMarginDb) { snprintf(b, sizeof(b), "a snapshot line is here (%.1f dB) but this is %.1f dB stronger: a real signal or the interference is stronger than when recorded", ln->level, over); }
                 else { snprintf(b, sizeof(b), "a snapshot line is here (%.1f dB) and it is still standing: the subtraction is off or failed at this place", ln->level); }
@@ -1185,7 +1296,11 @@ namespace ImGui {
             }
             else if (!haveProf || f < pF0 || f > pEnd) { why = "outside of the snapshot range: nothing was recorded here"; }
             else { why = "not in the snapshot: there was no such line when it was recorded (a signal, or it only appears with the antenna), or it was weaker than the line sensitivity"; }
-            snprintf(b, sizeof(b), "  left standing: %.5f MHz  %.1f dB (before %.1f, %.1f dB over the noise): %s", f / 1e6, p.lvl, bf, p.lvl - fl, why.c_str());
+            char rec[96];
+            const float rl = recorded(f);
+            if (rl > -999.0f) { snprintf(rec, sizeof(rec), "recorded %.1f dB, now %+.1f dB against the record", rl, bf - rl); }
+            else { snprintf(rec, sizeof(rec), "nothing recorded at this frequency"); }
+            snprintf(b, sizeof(b), "  left standing: %.5f MHz  %.1f dB (before %.1f, %.1f dB over the noise; %s): %s", f / 1e6, p.lvl, bf, p.lvl - fl, rec, why.c_str());
             out.push_back(b);
         }
         if (shownPk == 0) { out.push_back("nothing stands out more than 8 dB over the noise after the subtraction"); }
@@ -1202,14 +1317,32 @@ namespace ImGui {
                 am = std::max<float>(am, after[(size_t)std::clamp<int>(i + k, 0, w - 1)]);
             }
             const float fl = segFloorAfter[(size_t)std::min<int>(segs - 1, (i * segs) / w)];
-            const bool removed = am <= fl + 4.0f;
+            const bool visible = bm >= fl + 4.0f;
+            const bool removed = visible && am <= fl + 4.0f;
             if (removed) { gone++; }
-            snprintf(b, sizeof(b), "  snapshot line %.5f MHz (recorded %.1f dB): live %.1f -> %.1f dB: %s", l.freq / 1e6, l.level, bm, am, removed ? "removed" : (bm < fl + 3.0f ? "not visible in the live spectrum (nothing to remove)" : "NOT removed"));
+            snprintf(b, sizeof(b), "  snapshot line %.5f MHz (recorded %.1f dB): live %.1f -> %.1f dB: %s", l.freq / 1e6, l.level, bm, am, removed ? "removed" : (!visible ? "not visible in the live spectrum now (nothing to remove)" : "NOT removed"));
             out.push_back(b);
         }
         snprintf(b, sizeof(b), "snapshot lines on the screen: %d, removed: %d", inView, gone);
         out.push_back(b);
         return out;
+    }
+
+    void WaterFall::setRfiBackground(const std::vector<float>& levelDb, double f0, double stepHz) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        rfiBg = levelDb;
+        rfiBgF0 = f0;
+        rfiBgStep = stepHz;
+        rfiVersion++;
+    }
+
+    void WaterFall::setRfiWipe(bool on, float marginDb) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        if (on != rfiWipe || marginDb != rfiWipeMargin) {
+            rfiWipe = on;
+            rfiWipeMargin = marginDb;
+            rfiVersion++;
+        }
     }
 
     void WaterFall::setRfiProfileStrength(float strength) {
@@ -1235,6 +1368,37 @@ namespace ImGui {
             std::lock_guard<std::mutex> lck(rfiMtx);
             rfiLocal = rfiLinesW;
             snapGain = rfiGainW;
+
+            // [RFI-WIPE-BEGIN]
+            // Remove everything that was recorded: what does not rise clearly above the record becomes the noise floor. This replaces
+            // the two subtractions below.
+            if (rfiWipe && !rfiBg.empty() && rfiBgStep > 0.0 && n >= 16 && viewBandwidth > 0.0) {
+                std::vector<float> v;
+                v.reserve((size_t)n);
+                for (int i = 0; i < n; i++) {
+                    if (dst[i] > -300.0f) { v.push_back(dst[i]); }
+                }
+                if (v.size() < 16) { return; }
+                std::nth_element(v.begin(), v.begin() + (long)(v.size() / 4), v.end());
+                const float floorDb = v[v.size() / 4]; // the noise floor of the live line
+                const double pHz = viewBandwidth / (double)n;
+                const float gd = (snapGain >= 0.0f && curGain >= 0.0f) ? (curGain - snapGain) : 0.0f;
+                const long N = (long)rfiBg.size();
+                const double guard = 5000.0; // Hz on both sides: small frequency drift and the skirts of strong peaks
+                for (int i = 0; i < n; i++) {
+                    const double fa = lowerFreq + ((double)i * pHz);
+                    const long a = std::max<long>(0, (long)floor((fa - guard - rfiBgF0) / rfiBgStep));
+                    const long b = std::min<long>(N, (long)ceil((fa + pHz + guard - rfiBgF0) / rfiBgStep));
+                    float bg = -1000.0f;
+                    for (long k = a; k < b; k++) {
+                        if (rfiBg[(size_t)k] > bg) { bg = rfiBg[(size_t)k]; } // NaN never compares greater
+                    }
+                    if (bg <= -999.0f) { continue; } // not recorded here: left as it is
+                    if (dst[i] <= std::max<float>(bg + gd, floorDb) + rfiWipeMargin) { dst[i] = floorDb; }
+                }
+                return;
+            }
+            // [RFI-WIPE-END]
 
             // [RFI-PROFILE-SUB-BEGIN]
             // Broad interference first: in every pixel the recorded excess power (humps, raised noise) is taken away from the live
