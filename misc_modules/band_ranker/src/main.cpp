@@ -371,6 +371,71 @@ private:
         ((BandRankerModule*)ctx)->applyWindowFit();
         ((BandRankerModule*)ctx)->tickReport();
         ((BandRankerModule*)ctx)->tickPeaks();
+        ((BandRankerModule*)ctx)->tickScreenRecord();
+    }
+
+    // Snapshot of the screen: the highest level of every point over 5 s, taken at exactly the tuning and through exactly the same
+    // processing as the graph it is removed from. (A sweep tunes elsewhere, and the receiver's own spurs change with the tuning.)
+    double screenRecUntil = 0.0;
+    double screenRecLow = 0.0, screenRecBw = 0.0;
+    std::vector<float> screenRec;
+    void startScreenRecord() {
+        screenRec.clear();
+        screenRecBw = gui::waterfall.getViewBandwidth();
+        screenRecLow = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset() - (screenRecBw / 2.0);
+        screenRecUntil = ImGui::GetTime() + 5.0;
+    }
+    void tickScreenRecord() {
+        if (screenRecUntil <= 0.0) { return; }
+        const double bw = gui::waterfall.getViewBandwidth();
+        const double low = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset() - (bw / 2.0);
+        if (running || fabs(low - screenRecLow) > 1.0 || fabs(bw - screenRecBw) > 1.0) {
+            screenRecUntil = 0.0;
+            setStatus("Snapshot of the screen cancelled: the view was moved. Start it again.");
+            return;
+        }
+        int width = 0;
+        float* d = gui::waterfall.acquireLatestFFT(width);
+        if (d != NULL) {
+            if (screenRec.empty()) { screenRec.assign(d, d + width); }
+            else if ((int)screenRec.size() == width) {
+                for (int i = 0; i < width; i++) { screenRec[(size_t)i] = std::max<float>(screenRec[(size_t)i], d[i]); }
+            }
+            gui::waterfall.releaseLatestFFT();
+        }
+        if (ImGui::GetTime() < screenRecUntil) { return; }
+        screenRecUntil = 0.0;
+        if (screenRec.size() < 16) { setStatus("Snapshot of the screen failed: no spectrum (is the receiver running?)"); return; }
+
+        RfiProfile p;
+        p.f0 = screenRecLow;
+        p.step = screenRecBw / (double)screenRec.size();
+        p.db10.assign(screenRec.size(), INT16_MIN);
+        for (size_t i = 0; i < screenRec.size(); i++) {
+            if (screenRec[i] > -500.0f) { p.db10[i] = (int16_t)std::clamp<long>(lrintf(screenRec[i] * 10.0f), -32000, 32000); }
+        }
+        p.full10 = p.db10;
+        const float gain = rtlGetGain();
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            rfiProf = p;
+            rfi = RfiSnap();
+            rfi.t = (int64_t)time(NULL);
+            rfi.f0 = screenRecLow;
+            rfi.f1 = screenRecLow + screenRecBw;
+            rfi.gain = gain;
+        }
+        saveRfi();
+        saveRfiProfile();
+        pushRfiToWaterfall();
+        st.rfiGraph = true;
+        st.rfiWipe = true;
+        st.rfiWipeMarginDb = 5.0f; // the record is already the highest of 5 s, so a small margin is enough
+        applyRfiGraph();
+        saveCurrent();
+        setStatus("Snapshot of the screen saved and applied.");
+        dbg("SCREEN SNAPSHOT: %.4f-%.4f MHz, %d points of %.0f Hz, gain %.1f dB, center %.4f MHz", screenRecLow / 1e6, (screenRecLow + screenRecBw) / 1e6,
+            (int)screenRec.size(), p.step, gain, gui::waterfall.getCenterFrequency() / 1e6);
     }
 
     // Peaks that appear and disappear are noted as they happen (checked twice a second), so a signal that is switched on shows up in
@@ -1448,6 +1513,12 @@ private:
             gui::waterfall.rfiMarginDb = st.rfiMarginDb;
             gui::waterfall.setRfiProfileStrength(st.rfiStrength);
             gui::waterfall.setRfiWipe(st.rfiWipe, st.rfiWipeMarginDb);
+            {
+                char lab[96];
+                if (_this->screenRecUntil > 0.0) { snprintf(lab, sizeof(lab), "Recording the screen... %d s##br_scrrec", (int)ceil(std::max<double>(0.0, _this->screenRecUntil - ImGui::GetTime()))); }
+                else { snprintf(lab, sizeof(lab), "Snapshot of the screen (5 s)##br_scrrec"); }
+                if (ImGui::Button(lab, ImVec2(w, 0)) && _this->screenRecUntil <= 0.0 && !running) { _this->startScreenRecord(); }
+            }
             if (!have) {
                 ImGui::TextWrapped("Graph: no interference snapshot yet (see Interference of the phone).");
             }
