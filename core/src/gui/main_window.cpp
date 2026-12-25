@@ -327,7 +327,8 @@ const char* MainWindow::shiftSpeedLabel(int id) {
     return labels[std::clamp<int>(id, 0, shiftSpeedCount - 1)];
 }
 
-// [FEATURE] The panel at the right: quick buttons in one column, the Zoom / Max / Min sliders with - and + in the other. It folds away.
+// [FEATURE] The panel at the right: quick buttons in two columns at the top, the Zoom / Max / Min sliders side by side below them,
+// each with + above and - under it. It folds away.
 void MainWindow::drawSidePanel() {
     const float ui = style::uiScale;
     const ImVec4 on(0.15f, 0.5f, 0.2f, 1.0f);
@@ -341,9 +342,7 @@ void MainWindow::drawSidePanel() {
     if (!sidePanelOpen) { return; }
 
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float colW = (full - gap) / 2.0f;
-    const float areaH = ImGui::GetContentRegionAvail().y;
-    const ImVec2 bs(colW, 28.0f * ui);
+    const ImVec2 bs((full - gap) / 2.0f, 24.0f * ui);
     auto toggleBtn = [&](const char* label, bool active) {
         if (active) { pushOnColors(on); }
         const bool hit = ImGui::Button(label, bs);
@@ -351,56 +350,130 @@ void MainWindow::drawSidePanel() {
         return hit;
     };
 
-    // ---- left column: quick buttons
-    ImGui::BeginGroup();
-    if (toggleBtn("Hold##sdrpp_q_hold", displaymenu::getFFTHold())) { displaymenu::setFFTHold(!displaymenu::getFFTHold()); }
-    if (toggleBtn("Max inf##sdrpp_q_max", gui::waterfall.getMaxHold())) { gui::waterfall.setMaxHold(!gui::waterfall.getMaxHold()); }
-    if (ImGui::Button("Auto##sdrpp_q_auto", bs)) {
-        float floorDb, peakDb;
-        if (gui::waterfall.measureLevels(floorDb, peakDb)) {
-            fftMin = std::clamp<float>(floorDb - 4.0f, -160.0f, -30.0f);
-            fftMax = std::clamp<float>(floorDb + (std::clamp<float>(peakDb - floorDb + 3.0f, autoRangeSpan, 2.0f * autoRangeSpan) * (gui::waterfall.showPeakLabels ? 1.3f : 1.0f)), fftMin + 20.0f, 0.0f);
-            core::configManager.acquire();
-            core::configManager.conf["min"] = fftMin;
-            core::configManager.conf["max"] = fftMax;
-            core::configManager.release(true);
-        }
-    }
-    if (toggleBtn("Auto inf##sdrpp_q_autoinf", autoRange)) {
-        autoRange = !autoRange;
-        autoRangeChanged = true;
-    }
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Speed");
-    const int rate = displaymenu::getFFTRate();
-    if (ImGui::Button("+##sdrpp_q_wfup", bs)) { displaymenu::setFFTRate(rate + ((rate < 5) ? 1 : 5)); }
-    ImGui::Text("%d/s", rate);
-    if (ImGui::Button("-##sdrpp_q_wfdn", bs)) { displaymenu::setFFTRate(rate - ((rate <= 5) ? 1 : 5)); }
-    ImGui::EndGroup();
+    // A row of two buttons that belong together, with a thin frame around them
+    const float pad = 3.0f * ui;
+    const ImVec2 gs((full - gap - (2.0f * pad)) / 2.0f, bs.y);
+    auto groupBtn = [&](const char* label, bool active) {
+        if (active) { pushOnColors(on); }
+        const bool hit = ImGui::Button(label, gs);
+        if (active) { ImGui::PopStyleColor(3); }
+        return hit;
+    };
+    auto groupBegin = [&]() {
+        ImGui::Dummy(ImVec2(0.0f, pad));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
+        return ImGui::GetCursorScreenPos();
+    };
+    auto groupEnd = [&](const ImVec2& first) {
+        const ImVec2 last = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRect(ImVec2(first.x - pad, first.y - pad), ImVec2(last.x + pad, last.y + pad), IM_COL32(170, 170, 170, 150), 5.0f * ui, 0, ui);
+        ImGui::Dummy(ImVec2(0.0f, pad));
+    };
 
-    // ---- right column: the sliders
+    // ---- the snapshot of the screen: take it, and switch it on / off (needs the band_ranker module)
+    if (toolsAvailable) {
+        const ImVec2 first = groupBegin();
+        char snap[32];
+        if (snapSecondsLeft > 0) { snprintf(snap, sizeof(snap), "%d s##sdrpp_q_snap", snapSecondsLeft); }
+        else { snprintf(snap, sizeof(snap), "Snap##sdrpp_q_snap"); }
+        if (groupBtn(snap, snapSecondsLeft > 0)) { snapRequest = true; }
+        ImGui::SameLine();
+        if (groupBtn(screenOn ? "On##sdrpp_q_scr" : "Off##sdrpp_q_scr", screenOn)) { subtractRequest = true; }
+        groupEnd(first);
+    }
+
+    // ---- Hold and max hold
+    {
+        const ImVec2 first = groupBegin();
+        if (groupBtn("Hold##sdrpp_q_hold", displaymenu::getFFTHold())) { displaymenu::setFFTHold(!displaymenu::getFFTHold()); }
+        ImGui::SameLine();
+        if (groupBtn("Peak##sdrpp_q_max", gui::waterfall.getMaxHold())) { gui::waterfall.setMaxHold(!gui::waterfall.getMaxHold()); }
+        groupEnd(first);
+    }
+
+    // ---- automatic colours: once, and all the time
+    {
+        const ImVec2 first = groupBegin();
+        if (groupBtn("Auto1##sdrpp_q_auto", false)) {
+            float floorDb, peakDb;
+            if (gui::waterfall.measureLevels(floorDb, peakDb)) {
+                fftMin = std::clamp<float>(floorDb - 4.0f, -160.0f, -30.0f);
+                fftMax = std::clamp<float>(floorDb + (std::clamp<float>(peakDb - floorDb + 3.0f, autoRangeSpan, 2.0f * autoRangeSpan) * (gui::waterfall.showPeakLabels ? 1.3f : 1.0f)), fftMin + 20.0f, 0.0f);
+                core::configManager.acquire();
+                core::configManager.conf["min"] = fftMin;
+                core::configManager.conf["max"] = fftMax;
+                core::configManager.release(true);
+            }
+        }
+        ImGui::SameLine();
+        if (groupBtn("Auto##sdrpp_q_autoinf", autoRange)) {
+            autoRange = !autoRange;
+            autoRangeChanged = true;
+        }
+        groupEnd(first);
+    }
+
+    // ---- the useful window, and the automatic shift: its speed (a list), back / forward
+    if (toolsAvailable) {
+        if (toggleBtn("3/4##sdrpp_q_fit", fitOn)) { fitRequest = true; }
+        if (shiftAvailable) { ImGui::SameLine(); }
+    }
+    if (shiftAvailable) {
+        static const char* shortSpeed[shiftSpeedCount] = { ".5k/s", "1k/s", "2k/s", "5k/s", "10k/s", "25k/s", "50k/s", ".1M/s", ".25M/s", ".5M/s", "1M/s" };
+        char lab[32];
+        snprintf(lab, sizeof(lab), "%s##sdrpp_q_spd", shortSpeed[std::clamp<int>(shiftSpeedId, 0, shiftSpeedCount - 1)]);
+        if (ImGui::Button(lab, bs)) { ImGui::OpenPopup("##sdrpp_side_speed"); }
+        if (ImGui::BeginPopup("##sdrpp_side_speed")) {
+            for (int i = 0; i < shiftSpeedCount; i++) {
+                if (ImGui::Selectable(shiftSpeedLabel(i), shiftSpeedId == i)) { shiftSpeedId = i; shiftChanged = true; }
+            }
+            ImGui::EndPopup();
+        }
+        if (toggleBtn("<<##sdrpp_q_back", shiftDir < 0)) { shiftDir = (shiftDir < 0) ? 0 : -1; shiftChanged = true; }
+        ImGui::SameLine();
+        if (toggleBtn(">>##sdrpp_q_fwd", shiftDir > 0)) { shiftDir = (shiftDir > 0) ? 0 : 1; shiftChanged = true; }
+    }
+
+    // ---- waterfall speed
+    const int rate = displaymenu::getFFTRate();
+    const float third = (full - (2.0f * gap)) / 3.0f;
+    if (ImGui::Button("-##sdrpp_q_wfdn", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate - ((rate <= 5) ? 1 : 5)); }
     ImGui::SameLine();
-    ImGui::BeginGroup();
-    const float x0 = ImGui::GetCursorPosX();
-    const ImVec2 pm((colW - gap) / 2.0f, 24.0f * ui);
-    const float sliderH = std::max<float>(40.0f * ui, (areaH / 3.0f) - ImGui::GetTextLineHeight() - pm.y - (4.0f * ImGui::GetStyle().ItemSpacing.y));
+    const float textX = ImGui::GetCursorPosX();
+    char rt[16];
+    snprintf(rt, sizeof(rt), "%d/s", rate);
+    ImGui::SetCursorPosX(textX + std::max<float>(0.0f, (third - ImGui::CalcTextSize(rt).x) / 2.0f));
+    ImGui::TextUnformatted(rt);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(textX + third + gap);
+    if (ImGui::Button("+##sdrpp_q_wfup", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate + ((rate < 5) ? 1 : 5)); }
+
+    // ---- the three sliders
+    const float colW = third;
+    const ImVec2 pm(colW, 22.0f * ui);
+    const float left = ImGui::GetCursorPosX();
+    const float top = ImGui::GetCursorPosY();
+    const float sliderH = std::max<float>(45.0f * ui, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeight() - (2.0f * pm.y) - (4.0f * ImGui::GetStyle().ItemSpacing.y));
     const ImVec2 wfSliderSize(20.0f * ui, sliderH);
-    auto header = [&](const char* title, int& step) {
+    // column n: title, +, (the slider is drawn by the caller), -
+    auto column = [&](int n, const char* title, float* value, float vMin, float vMax, const char* id, int& step) {
         step = 0;
-        ImGui::SetCursorPosX(x0 + ((colW - ImGui::CalcTextSize(title).x) / 2.0f));
+        const float x = left + ((float)n * (colW + gap));
+        ImGui::SetCursorPos(ImVec2(x + std::max<float>(0.0f, (colW - ImGui::CalcTextSize(title).x) / 2.0f), top));
         ImGui::TextUnformatted(title);
         ImGui::PushID(title);
-        ImGui::SetCursorPosX(x0);
-        if (ImGui::Button("-", pm)) { step = -1; }
-        ImGui::SameLine();
+        ImGui::SetCursorPosX(x);
         if (ImGui::Button("+", pm)) { step = 1; }
+        ImGui::SetCursorPosX(x + ((colW - wfSliderSize.x) / 2.0f));
+        const bool changed = ImGui::VSliderFloat(id, wfSliderSize, value, vMin, vMax, "");
+        ImGui::SetCursorPosX(x);
+        if (ImGui::Button("-", pm)) { step = -1; }
         ImGui::PopID();
-        ImGui::SetCursorPosX(x0 + ((colW - wfSliderSize.x) / 2.0f));
+        return changed;
     };
 
     int step;
-    header("Zoom", step);
-    bool zoomChanged = ImGui::VSliderFloat("##_7_", wfSliderSize, &bw, 1.0, 0.0, "");
+    bool zoomChanged = column(0, "Zoom", &bw, 1.0f, 0.0f, "##_7_", step);
     if (step > 0) { bw = bw * 0.85f; zoomChanged = true; }
     if (step < 0) { bw = std::min<float>(1.0f, std::max<float>(bw, 0.03f) / 0.85f); zoomChanged = true; }
     if (zoomChanged) {
@@ -418,8 +491,7 @@ void MainWindow::drawSidePanel() {
         }
     }
 
-    header("Max", step);
-    bool maxChanged = ImGui::VSliderFloat("##_8_", wfSliderSize, &fftMax, 0.0, -160.0f, "");
+    bool maxChanged = column(1, "Max", &fftMax, 0.0f, -160.0f, "##_8_", step);
     if (step != 0) { fftMax = std::min<float>(0.0f, fftMax + (float)step); maxChanged = true; }
     if (maxChanged) {
         fftMax = std::max<float>(fftMax, fftMin + 10);
@@ -428,9 +500,7 @@ void MainWindow::drawSidePanel() {
         core::configManager.release(true);
     }
 
-    header("Min", step);
-    ImGui::SetItemUsingMouseWheel();
-    bool minChanged = ImGui::VSliderFloat("##_9_", wfSliderSize, &fftMin, 0.0, -160.0f, "");
+    bool minChanged = column(2, "Min", &fftMin, 0.0f, -160.0f, "##_9_", step);
     if (step != 0) { fftMin = std::max<float>(-160.0f, fftMin + (float)step); minChanged = true; }
     if (minChanged) {
         fftMin = std::min<float>(fftMax - 10, fftMin);
@@ -438,7 +508,6 @@ void MainWindow::drawSidePanel() {
         core::configManager.conf["min"] = fftMin;
         core::configManager.release(true);
     }
-    ImGui::EndGroup();
 }
 
 void MainWindow::draw() {

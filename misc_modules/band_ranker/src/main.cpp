@@ -215,8 +215,8 @@ struct Settings {
     double minSepHz = 5000.0;
     float minSnrDb = 6.0f;
     int settleMs = 400;
-    float winLo = 0.60f;        // useful part of the receiver band, as positions on its axis (0 = left edge = lowest frequency, 1 = right edge)
-    float winHi = 0.80f;
+    float winLo = 0.57f;        // useful part of the receiver band, as positions on its axis (0 = left edge = lowest frequency, 1 = right edge)
+    float winHi = 0.93f;
     bool winSweep = false;      // the sweep trusts this window too (otherwise it trusts the usual 10..90 of every capture)
     bool winMask = false;       // cover everything outside of the window on the graph
     bool winFit = false;        // zoom the screen to the window: only the window is shown, filling the whole graph
@@ -228,6 +228,8 @@ struct Settings {
     bool rfiGraph = false;    // subtract the snapshot from the spectrum on the graph (button)
     bool rfiIgnore = true;    // ignore the lines recorded in the interference snapshot
     float rfiMarginDb = 6.0f; // a line is dropped when it is not stronger than the snapshot level + this margin
+    float rfiScreenMarginDb = 5.0f; // the same for the screen snapshot (already the highest of 5 s)
+    bool rfiScreenOn = true;    // the screen snapshot is subtracted (its own switch, apart from the sweep's)
     bool rfiWipe = true;        // remove everything that was recorded (flat line), instead of subtracting power
     float rfiWipeMarginDb = 10.0f; // what is this much above the record stays visible
     float rfiRecordSnr = 6.0f; // the weakest line (dB over the local noise) that a snapshot recording keeps
@@ -253,7 +255,7 @@ struct Settings {
         json j;
         j["startFreq"] = startFreq; j["stopFreq"] = stopFreq; j["resId"] = resId; j["topN"] = topN;
         j["minSepHz"] = minSepHz; j["minSnrDb"] = minSnrDb; j["settleMs"] = settleMs; j["dwellMs"] = dwellMs;
-        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["winFit"] = winFit; j["winSweep"] = winSweep; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["rfiRecordSnr"] = rfiRecordSnr; j["rfiWipe"] = rfiWipe; j["rfiWipeMarginDb"] = rfiWipeMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
+        j["skipDC"] = skipDC; j["dsBranch"] = dsBranch; j["warnLowBand"] = warnLowBand; j["autoSwitchDS"] = autoSwitchDS; j["verify"] = verify; j["passes"] = passes; j["rfiIgnore"] = rfiIgnore; j["rfiGraph"] = rfiGraph; j["driftSpeedId"] = driftSpeedId; j["driftBounce"] = driftBounce; j["driftMode"] = driftMode; j["winLo"] = winLo; j["winHi"] = winHi; j["winMask"] = winMask; j["winFit"] = winFit; j["winSweep"] = winSweep; j["autoRangeOn"] = autoRangeOn; j["autoRangeSpan"] = autoRangeSpan; j["rfiMarginDb"] = rfiMarginDb; j["rfiStrength"] = rfiStrength; j["rfiRecordSnr"] = rfiRecordSnr; j["rfiWipe"] = rfiWipe; j["rfiScreenOn"] = rfiScreenOn; j["rfiScreenMarginDb"] = rfiScreenMarginDb; j["rfiWipeMarginDb"] = rfiWipeMarginDb; j["dongle"] = dongle; j["gainDb"] = gainDb; j["useGain"] = useGain; j["autoGainEach"] = autoGainEach;
         j["repeatMin"] = repeatMin; j["recordHistory"] = recordHistory; j["stableDays"] = stableDays;
         j["stableMinPresence"] = stableMinPresence; j["stableRankBySnr"] = stableRankBySnr;
         return j;
@@ -270,7 +272,7 @@ struct Settings {
         get(j, "startFreq", startFreq); get(j, "stopFreq", stopFreq); get(j, "resId", resId); get(j, "topN", topN);
         get(j, "minSepHz", minSepHz); get(j, "minSnrDb", minSnrDb); get(j, "settleMs", settleMs); get(j, "dwellMs", dwellMs);
         get(j, "skipDC", skipDC); get(j, "dsBranch", dsBranch); get(j, "warnLowBand", warnLowBand);
-        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "winFit", winFit); get(j, "winSweep", winSweep); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "rfiRecordSnr", rfiRecordSnr); get(j, "rfiWipe", rfiWipe); get(j, "rfiWipeMarginDb", rfiWipeMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
+        get(j, "autoSwitchDS", autoSwitchDS); get(j, "verify", verify); get(j, "passes", passes); get(j, "rfiIgnore", rfiIgnore); get(j, "rfiGraph", rfiGraph); get(j, "driftSpeedId", driftSpeedId); get(j, "driftBounce", driftBounce); get(j, "driftMode", driftMode); get(j, "winLo", winLo); get(j, "winHi", winHi); get(j, "winMask", winMask); get(j, "winFit", winFit); get(j, "winSweep", winSweep); get(j, "autoRangeOn", autoRangeOn); get(j, "autoRangeSpan", autoRangeSpan); get(j, "rfiMarginDb", rfiMarginDb); get(j, "rfiStrength", rfiStrength); get(j, "rfiRecordSnr", rfiRecordSnr); get(j, "rfiWipe", rfiWipe); get(j, "rfiScreenOn", rfiScreenOn); get(j, "rfiScreenMarginDb", rfiScreenMarginDb); get(j, "rfiWipeMarginDb", rfiWipeMarginDb); get(j, "dongle", dongle); get(j, "gainDb", gainDb); get(j, "useGain", useGain); get(j, "autoGainEach", autoGainEach); get(j, "repeatMin", repeatMin); get(j, "recordHistory", recordHistory);
         get(j, "stableDays", stableDays); get(j, "stableMinPresence", stableMinPresence); get(j, "stableRankBySnr", stableRankBySnr);
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
@@ -282,8 +284,11 @@ struct Settings {
         rfiMarginDb = std::clamp<float>(rfiMarginDb, 0.0f, 30.0f);
         rfiStrength = std::clamp<float>(rfiStrength, 0.0f, 1.0f);
         rfiRecordSnr = std::clamp<float>(rfiRecordSnr, 3.0f, 20.0f);
+        if (rfiWipeMarginDb == 5.0f) { rfiWipeMarginDb = 10.0f; } // an earlier screen snapshot had lowered the sweep's margin
         rfiWipeMarginDb = std::clamp<float>(rfiWipeMarginDb, 3.0f, 30.0f);
+        rfiScreenMarginDb = std::clamp<float>(rfiScreenMarginDb, 2.0f, 30.0f);
         winMask = false; // the covering of the unreliable parts is no longer offered: the window is shown by zooming in on it
+        if (fabsf(winLo - 0.60f) < 0.001f && fabsf(winHi - 0.80f) < 0.001f) { winLo = 0.57f; winHi = 0.93f; } // the earlier default
         winLo = std::clamp<float>(winLo, 0.0f, 0.98f);
         winHi = std::clamp<float>(winHi, winLo + 0.02f, 1.0f);
         autoRangeSpan = std::clamp<float>(autoRangeSpan, 15.0f, 60.0f);
@@ -309,6 +314,7 @@ public:
         loadHistory();
         loadRfi();
         loadRfiProfile();
+        loadScreenSnap();
         pushRfiToWaterfall();
         applyRfiGraph();
         applyViewHelpers();
@@ -328,6 +334,7 @@ public:
         frameHandler.handler = driftFrame;
         gui::mainWindow.onFrameStart.bindHandler(&frameHandler);
         gui::mainWindow.shiftAvailable = true;
+        gui::mainWindow.toolsAvailable = true;
         flog::info("[band_ranker] build {0}", kBuildStamp);
     }
 
@@ -335,6 +342,7 @@ public:
         gui::menu.removeEntry(name);
         gui::mainWindow.onFrameStart.unbindHandler(&frameHandler);
         gui::mainWindow.shiftAvailable = false;
+        gui::mainWindow.toolsAvailable = false;
         gui::mainWindow.shiftDir = 0;
         stopAndJoin();
         saveCurrent();
@@ -372,6 +380,82 @@ private:
         ((BandRankerModule*)ctx)->tickReport();
         ((BandRankerModule*)ctx)->tickPeaks();
         ((BandRankerModule*)ctx)->tickScreenRecord();
+        ((BandRankerModule*)ctx)->syncSidePanel();
+    }
+
+    // The buttons of the side panel: the same actions as in this menu
+    void syncSidePanel() {
+        auto& mw = gui::mainWindow;
+        if (mw.snapRequest) {
+            mw.snapRequest = false;
+            if (!running && screenRecUntil <= 0.0) { startScreenRecord(); }
+        }
+        if (mw.subtractRequest) {
+            mw.subtractRequest = false;
+            st.rfiScreenOn = !st.rfiScreenOn;
+            applyRfiGraph();
+            saveCurrent();
+        }
+        if (mw.fitRequest) {
+            mw.fitRequest = false;
+            st.winFit = !st.winFit;
+            saveCurrent();
+        }
+        mw.fitOn = st.winFit;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            mw.screenOn = st.rfiScreenOn && !scr.level.empty();
+        }
+        mw.snapSecondsLeft = (screenRecUntil > 0.0) ? std::max<int>(1, (int)ceil(screenRecUntil - ImGui::GetTime())) : 0;
+    }
+
+    // The screen snapshot is stored apart from the sweep's snapshot: recording one never replaces the other
+    struct ScreenSnap {
+        int64_t t = 0;
+        float gain = -1.0f;
+        double f0 = 0.0, step = 0.0;
+        std::vector<float> level;
+    };
+    ScreenSnap scr; // guarded by rfiMtx
+
+    static std::string screenSnapPath() { return (std::string)core::args["root"] + "/band_ranker_screen.bin"; }
+
+    void saveScreenSnap() {
+        ScreenSnap c;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            c = scr;
+        }
+        if (c.level.empty()) { remove(screenSnapPath().c_str()); return; }
+        FILE* f = fopen(screenSnapPath().c_str(), "wb");
+        if (f == NULL) { return; }
+        const uint32_t cnt = (uint32_t)c.level.size();
+        fwrite("SCR1", 1, 4, f);
+        fwrite(&c.t, sizeof(c.t), 1, f);
+        fwrite(&c.gain, sizeof(c.gain), 1, f);
+        fwrite(&c.f0, sizeof(c.f0), 1, f);
+        fwrite(&c.step, sizeof(c.step), 1, f);
+        fwrite(&cnt, sizeof(cnt), 1, f);
+        fwrite(c.level.data(), sizeof(float), cnt, f);
+        fclose(f);
+    }
+
+    void loadScreenSnap() {
+        FILE* f = fopen(screenSnapPath().c_str(), "rb");
+        if (f == NULL) { return; }
+        ScreenSnap c;
+        char magic[4] = { 0, 0, 0, 0 };
+        uint32_t cnt = 0;
+        bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "SCR1", 4) == 0 && fread(&c.t, sizeof(c.t), 1, f) == 1 && fread(&c.gain, sizeof(c.gain), 1, f) == 1 &&
+                  fread(&c.f0, sizeof(c.f0), 1, f) == 1 && fread(&c.step, sizeof(c.step), 1, f) == 1 && fread(&cnt, sizeof(cnt), 1, f) == 1 && cnt > 0 && cnt <= 1000000;
+        if (ok) {
+            c.level.resize(cnt);
+            ok = fread(c.level.data(), sizeof(float), cnt, f) == cnt;
+        }
+        fclose(f);
+        if (!ok) { return; }
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        scr = c;
     }
 
     // Snapshot of the screen: the highest level of every point over 5 s, taken at exactly the tuning and through exactly the same
@@ -407,35 +491,24 @@ private:
         screenRecUntil = 0.0;
         if (screenRec.size() < 16) { setStatus("Snapshot of the screen failed: no spectrum (is the receiver running?)"); return; }
 
-        RfiProfile p;
-        p.f0 = screenRecLow;
-        p.step = screenRecBw / (double)screenRec.size();
-        p.db10.assign(screenRec.size(), INT16_MIN);
-        for (size_t i = 0; i < screenRec.size(); i++) {
-            if (screenRec[i] > -500.0f) { p.db10[i] = (int16_t)std::clamp<long>(lrintf(screenRec[i] * 10.0f), -32000, 32000); }
-        }
-        p.full10 = p.db10;
         const float gain = rtlGetGain();
+        const double step = screenRecBw / (double)screenRec.size();
         {
             std::lock_guard<std::mutex> lck(rfiMtx);
-            rfiProf = p;
-            rfi = RfiSnap();
-            rfi.t = (int64_t)time(NULL);
-            rfi.f0 = screenRecLow;
-            rfi.f1 = screenRecLow + screenRecBw;
-            rfi.gain = gain;
+            scr.t = (int64_t)time(NULL);
+            scr.gain = gain;
+            scr.f0 = screenRecLow;
+            scr.step = step;
+            scr.level = screenRec;
         }
-        saveRfi();
-        saveRfiProfile();
+        saveScreenSnap();
         pushRfiToWaterfall();
-        st.rfiGraph = true;
-        st.rfiWipe = true;
-        st.rfiWipeMarginDb = 5.0f; // the record is already the highest of 5 s, so a small margin is enough
+        st.rfiScreenOn = true;
         applyRfiGraph();
         saveCurrent();
         setStatus("Snapshot of the screen saved and applied.");
         dbg("SCREEN SNAPSHOT: %.4f-%.4f MHz, %d points of %.0f Hz, gain %.1f dB, center %.4f MHz", screenRecLow / 1e6, (screenRecLow + screenRecBw) / 1e6,
-            (int)screenRec.size(), p.step, gain, gui::waterfall.getCenterFrequency() / 1e6);
+            (int)screenRec.size(), step, gain, gui::waterfall.getCenterFrequency() / 1e6);
     }
 
     // Peaks that appear and disappear are noted as they happen (checked twice a second), so a signal that is switched on shows up in
@@ -932,6 +1005,12 @@ private:
             if (pc.full10[i] != INT16_MIN) { bg[i] = (float)pc.full10[i] / 10.0f; }
         }
         gui::waterfall.setRfiBackground(bg, pc.f0, pc.step);
+        ScreenSnap sc;
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            sc = scr;
+        }
+        gui::waterfall.setScreenBackground(sc.level, sc.f0, sc.step, sc.gain);
     }
 
     // Hands the display helpers (useful window, automatic Min/Max) to the waterfall and the main window. Cheap, called every frame.
@@ -945,14 +1024,18 @@ private:
 
     void applyRfiGraph() {
         bool have;
+        bool haveScreen;
         {
             std::lock_guard<std::mutex> lck(rfiMtx);
             have = !rfi.lines.empty() || !rfiProf.db10.empty();
+            haveScreen = !scr.level.empty();
         }
         gui::waterfall.rfiMarginDb = st.rfiMarginDb;
         gui::waterfall.setRfiProfileStrength(st.rfiStrength);
         gui::waterfall.setRfiWipe(st.rfiWipe, st.rfiWipeMarginDb);
-        gui::waterfall.subtractRfi = st.rfiGraph && have;
+        gui::waterfall.setScreenMargin(st.rfiScreenMarginDb);
+        gui::waterfall.setSnapshotUse(st.rfiGraph && have, st.rfiScreenOn && haveScreen);
+        gui::waterfall.subtractRfi = (st.rfiGraph && have) || (st.rfiScreenOn && haveScreen);
 
         // What the subtraction works with now (written to the debug log only when it changes)
         size_t nLines, nBins;
@@ -1368,9 +1451,9 @@ private:
                 profF0 = _this->rfiProf.f0;
                 profF1 = profF0 + (_this->rfiProf.step * (double)profBins);
             }
-            if (snap.lines.empty()) { ImGui::TextUnformatted("Snapshot: none"); }
+            if (snap.lines.empty()) { ImGui::TextUnformatted("Sweep snapshot: none"); }
             else {
-                ImGui::TextWrapped("Snapshot: %d lines, %.3f-%.3f MHz, gain %.1f dB, %s", (int)snap.lines.size(), snap.f0 / 1e6, snap.f1 / 1e6, snap.gain, fmtTime(snap.t, "%Y-%m-%d %H:%M").c_str());
+                ImGui::TextWrapped("Sweep snapshot: %d lines, %.3f-%.3f MHz, gain %.1f dB, %s", (int)snap.lines.size(), snap.f0 / 1e6, snap.f1 / 1e6, snap.gain, fmtTime(snap.t, "%Y-%m-%d %H:%M").c_str());
                 if (profBins > 0) { ImGui::TextWrapped("Broad profile (humps, noise): %.3f-%.3f MHz", profF0 / 1e6, profF1 / 1e6); }
                 else { ImGui::TextWrapped("No broad profile in this snapshot (recorded with an older version): record it again to remove humps and noise too."); }
             }
@@ -1412,7 +1495,7 @@ private:
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel##br_rfino", ImVec2(w * 0.48f, 0))) { _this->confirmRfi = false; }
             }
-            if ((!snap.lines.empty() || profBins > 0) && ImGui::Button("Delete the snapshot##br_rfidel", ImVec2(w, 0))) {
+            if ((!snap.lines.empty() || profBins > 0) && ImGui::Button("Delete the sweep snapshot##br_rfidel", ImVec2(w, 0))) {
                 {
                     std::lock_guard<std::mutex> lck(_this->rfiMtx);
                     _this->rfi = RfiSnap();
@@ -1513,63 +1596,98 @@ private:
             gui::waterfall.rfiMarginDb = st.rfiMarginDb;
             gui::waterfall.setRfiProfileStrength(st.rfiStrength);
             gui::waterfall.setRfiWipe(st.rfiWipe, st.rfiWipeMarginDb);
+            gui::waterfall.setScreenMargin(st.rfiScreenMarginDb);
             {
-                char lab[96];
-                if (_this->screenRecUntil > 0.0) { snprintf(lab, sizeof(lab), "Recording the screen... %d s##br_scrrec", (int)ceil(std::max<double>(0.0, _this->screenRecUntil - ImGui::GetTime()))); }
-                else { snprintf(lab, sizeof(lab), "Snapshot of the screen (5 s)##br_scrrec"); }
-                if (ImGui::Button(lab, ImVec2(w, 0)) && _this->screenRecUntil <= 0.0 && !running) { _this->startScreenRecord(); }
-            }
-            if (!have) {
-                ImGui::TextWrapped("Graph: no interference snapshot yet (see Interference of the phone).");
-            }
-            else {
-                const bool on = st.rfiGraph;
-                if (on) { pushOnColors(); }
-                if (ImGui::Button(on ? "Graph: snapshot SUBTRACTED (tap to turn off)##br_rfigraph" : "Subtract the snapshot on the graph##br_rfigraph", ImVec2(w, 0))) {
-                    st.rfiGraph = !st.rfiGraph;
-                    _this->applyRfiGraph();
-                    ch = true;
-                }
-                if (on) { popOnColors(); }
-
-                // Does the snapshot cover what is on the screen? (it only helps where it was recorded)
-                double sLo, sHi;
-                float sGain;
+                // Two independent snapshots and one switch that subtracts whatever is recorded
+                size_t swBins, swLines, scN;
+                double swLo, swHi, scLo, scHi;
+                int64_t swT, scT;
+                float swGain, scGain;
                 {
                     std::lock_guard<std::mutex> lck(_this->rfiMtx);
-                    sLo = _this->rfi.f0;
-                    sHi = _this->rfi.f1;
-                    sGain = _this->rfi.gain;
-                    if (!_this->rfiProf.db10.empty()) {
-                        sLo = _this->rfiProf.f0;
-                        sHi = _this->rfiProf.f0 + (_this->rfiProf.step * (double)_this->rfiProf.db10.size());
-                    }
+                    swBins = _this->rfiProf.db10.size();
+                    swLines = _this->rfi.lines.size();
+                    swLo = swBins ? _this->rfiProf.f0 : _this->rfi.f0;
+                    swHi = swBins ? (_this->rfiProf.f0 + (_this->rfiProf.step * (double)swBins)) : _this->rfi.f1;
+                    swT = _this->rfi.t;
+                    swGain = _this->rfi.gain;
+                    scN = _this->scr.level.size();
+                    scLo = _this->scr.f0;
+                    scHi = _this->scr.f0 + (_this->scr.step * (double)scN);
+                    scT = _this->scr.t;
+                    scGain = _this->scr.gain;
                 }
                 const double vc = gui::waterfall.getCenterFrequency() + gui::waterfall.getViewOffset();
                 const double vLo = vc - (gui::waterfall.getViewBandwidth() / 2.0);
                 const double vHi = vc + (gui::waterfall.getViewBandwidth() / 2.0);
-                const double ov = std::max<double>(0.0, std::min<double>(vHi, sHi) - std::max<double>(vLo, sLo)) / std::max<double>(1.0, vHi - vLo);
-                if (ov >= 0.98) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz covers the whole screen.", sLo / 1e6, sHi / 1e6); }
-                else if (ov > 0.0) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Snapshot %.3f-%.3f MHz covers only %d%% of the screen (%.3f-%.3f MHz).", sLo / 1e6, sHi / 1e6, (int)(ov * 100.0), vLo / 1e6, vHi / 1e6); }
-                else { ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Snapshot %.3f-%.3f MHz does NOT cover the screen (%.3f-%.3f MHz): nothing is subtracted here.", sLo / 1e6, sHi / 1e6, vLo / 1e6, vHi / 1e6); }
-                ch |= ImGui::Checkbox("Remove everything recorded (flat line)##br_rfiwipe", &st.rfiWipe);
-                if (st.rfiWipe) {
-                    ImGui::LeftLabel("Keep if above record (dB)");
-                    ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-                    ch |= ImGui::SliderFloat("##br_rfiwm", &st.rfiWipeMarginDb, 3.0f, 30.0f, "%.0f");
-                    bool hasFull;
-                    {
-                        std::lock_guard<std::mutex> lck(_this->rfiMtx);
-                        hasFull = !_this->rfiProf.full10.empty();
-                    }
-                    ImGui::TextWrapped(hasFull ? "Record the snapshot with everything as it will be used (antenna connected), only your own signal OFF."
-                                               : "This snapshot was recorded by an older version: record it again.");
-                }
-                if (ImGui::Button("Write a subtraction report to the debug log##br_rfirep", ImVec2(w, 0))) { _this->reportDue = ImGui::GetTime() + 0.2; }
                 const float nowGain = rtlGetGain();
-                if (sGain >= 0.0f && nowGain >= 0.0f && fabsf(nowGain - sGain) >= 0.5f) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Gain differs: snapshot %.1f dB, now %.1f dB. Better record the snapshot again.", sGain, nowGain);
+                auto status = [&](double lo, double hi, int64_t t, float gain) {
+                    ImGui::TextWrapped("%.3f-%.3f MHz, recorded %s", lo / 1e6, hi / 1e6, fmtTime(t, "%d.%m %H:%M").c_str());
+                    const double ov = std::max<double>(0.0, std::min<double>(vHi, hi) - std::max<double>(vLo, lo)) / std::max<double>(1.0, vHi - vLo);
+                    if (ov >= 0.98) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Covers the whole screen"); }
+                    else if (ov > 0.0) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Covers %d%% of the screen", (int)(ov * 100.0)); }
+                    else { ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Not on this screen"); }
+                    if (gain >= 0.0f && nowGain >= 0.0f && fabsf(nowGain - gain) >= 0.5f) { ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Gain changed: record again"); }
+                };
+
+                ImGui::Separator();
+                ImGui::TextUnformatted("1. Screen snapshot (this tuning)");
+                if (scN > 0) { status(scLo, scHi, scT, scGain); }
+                else { ImGui::TextDisabled("Not recorded"); }
+                char lab[96];
+                if (_this->screenRecUntil > 0.0) { snprintf(lab, sizeof(lab), "Recording... %d s##br_scrrec", (int)ceil(std::max<double>(0.0, _this->screenRecUntil - ImGui::GetTime()))); }
+                else { snprintf(lab, sizeof(lab), "Record the screen (5 s)##br_scrrec"); }
+                if (ImGui::Button(lab, ImVec2(w, 0)) && _this->screenRecUntil <= 0.0 && !running) { _this->startScreenRecord(); }
+                if (scN > 0) {
+                    const bool scrOn = st.rfiScreenOn;
+                    if (scrOn) { pushOnColors(); }
+                    if (ImGui::Button(scrOn ? "Screen subtraction: ON##br_scron" : "Screen subtraction: OFF##br_scron", ImVec2(w, 0))) {
+                        st.rfiScreenOn = !st.rfiScreenOn;
+                        _this->applyRfiGraph();
+                        ch = true;
+                    }
+                    if (scrOn) { popOnColors(); }
+                    ImGui::LeftLabel("Keep above (dB)");
+                    ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                    ch |= ImGui::SliderFloat("##br_scrm", &st.rfiScreenMarginDb, 2.0f, 30.0f, "%.0f");
+                    if (ImGui::Button("Delete the screen snapshot##br_scrdel", ImVec2(w, 0))) {
+                        {
+                            std::lock_guard<std::mutex> lck(_this->rfiMtx);
+                            _this->scr = ScreenSnap();
+                        }
+                        _this->saveScreenSnap();
+                        _this->pushRfiToWaterfall();
+                        _this->applyRfiGraph();
+                    }
                 }
+
+                ImGui::Separator();
+                ImGui::TextUnformatted("2. Sweep snapshot (wide range)");
+                if (swBins > 0 || swLines > 0) {
+                    status(swLo, swHi, swT, swGain);
+                    ch |= ImGui::Checkbox("Remove everything recorded##br_rfiwipe", &st.rfiWipe);
+                    if (st.rfiWipe) {
+                        ImGui::LeftLabel("Keep above (dB)");
+                        ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
+                        ch |= ImGui::SliderFloat("##br_rfiwm", &st.rfiWipeMarginDb, 3.0f, 30.0f, "%.0f");
+                    }
+                }
+                else { ImGui::TextDisabled("Not recorded (see Interference of the phone)"); }
+
+                ImGui::Separator();
+                if (!have) { ImGui::TextDisabled("No sweep snapshot to subtract"); }
+                else {
+                    const bool on = st.rfiGraph;
+                    if (on) { pushOnColors(); }
+                    if (ImGui::Button(on ? "Sweep subtraction: ON##br_rfigraph" : "Sweep subtraction: OFF##br_rfigraph", ImVec2(w, 0))) {
+                        st.rfiGraph = !st.rfiGraph;
+                        _this->applyRfiGraph();
+                        ch = true;
+                    }
+                    if (on) { popOnColors(); }
+                    if (ImGui::Button("Write a subtraction report to the debug log##br_rfirep", ImVec2(w, 0))) { _this->reportDue = ImGui::GetTime() + 0.2; }
+                }
+                ImGui::Separator();
             }
         }
 
@@ -1608,7 +1726,7 @@ private:
                     ch = true;
                 }
                 const float bw3 = (w - (2.0f * ImGui::GetStyle().ItemSpacing.x)) / 3.0f;
-                if (ImGui::Button("60-80##br_wp1", ImVec2(bw3, 0))) { st.winLo = 0.60f; st.winHi = 0.80f; ch = true; }
+                if (ImGui::Button("57-93##br_wp1", ImVec2(bw3, 0))) { st.winLo = 0.57f; st.winHi = 0.93f; ch = true; }
                 ImGui::SameLine();
                 if (ImGui::Button("70-80##br_wp2", ImVec2(bw3, 0))) { st.winLo = 0.70f; st.winHi = 0.80f; ch = true; }
                 ImGui::SameLine();

@@ -40,6 +40,14 @@ public:
     int shiftDir = 0;              // -1 back, 0 stopped, +1 forward
     int shiftSpeedId = 4;          // index into the speed list, chosen in the menu of the middle button (hold it)
     int shiftMode = 0;             // 0 = the whole scale moves, 1 = only the tuned frequency
+    // Side panel buttons that act on the band_ranker module: it sets toolsAvailable, takes over the requests and publishes the state
+    bool toolsAvailable = false;
+    bool snapRequest = false;      // take a snapshot of the screen
+    bool subtractRequest = false;  // switch the screen snapshot on / off
+    bool screenOn = false;         // the screen snapshot is being subtracted
+    bool fitRequest = false;       // switch the zoom to the useful window on / off
+    bool fitOn = false;
+    int snapSecondsLeft = 0;       // > 0 while the screen is being recorded
     bool sidePanelOpen = true;     // the panel at the right with the sliders and quick buttons can be folded away
     bool autoRangeChanged = false; // "Auto ∞" was tapped in the side panel; the module that stores the setting reads and clears it
     bool shiftChanged = false;     // the buttons changed something; the module reads it and clears the flag

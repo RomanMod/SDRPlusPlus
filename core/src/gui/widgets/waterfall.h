@@ -223,6 +223,10 @@ namespace ImGui {
         // floor, so only what is new (or clearly stronger than when recorded) stays on the graph and the waterfall.
         void setRfiBackground(const std::vector<float>& levelDb, double f0, double stepHz);
         void setRfiWipe(bool on, float marginDb);
+        // The second, independent record: a snapshot of the screen. It is wiped together with the sweep's record, neither replaces the other.
+        void setScreenBackground(const std::vector<float>& levelDb, double f0, double stepHz, float gainDb);
+        void setScreenMargin(float marginDb);
+        void setSnapshotUse(bool sweep, bool screen); // which of the two records is subtracted
 
         // [FEATURE] Mirror images are not mirrored about the displayed center but about a point a few kHz below it. The offset
         // is learned the first time an image is recognised (center moved) and then used to flag images in a still picture.
@@ -458,8 +462,10 @@ namespace ImGui {
         std::vector<StickyPeak> peakSticky;
         // [FEATURE] One label at the top of the graph per peak frequency; kept still so that it can be read
         struct LabelSlot {
-            double freq;
-            float level;   // shown in the label
+            double freq;     // where the peak was measured last: the label follows a moving signal
+            double drawFreq; // where the label stands (moves only when the peak moved by more than 2 pixels)
+            double textFreq; // the frequency written in it (rewritten once a second)
+            float level;     // shown in the label
             float pending; // highest level since the label was last rewritten
             int kind;
             std::chrono::steady_clock::time_point seen;
@@ -496,6 +502,13 @@ namespace ImGui {
         double rfiBgStep = 0.0;
         bool rfiWipe = true;
         float rfiWipeMargin = 10.0f;
+        std::vector<float> scrBg;
+        double scrF0 = 0.0;
+        double scrStep = 0.0;
+        float scrGain = -1.0f;
+        float scrMargin = 5.0f;
+        bool useSweepRec = true;
+        bool useScreenRec = true;
         std::vector<float> rfiTrace;
         std::vector<float> rfiHold;
         std::vector<float> rfiWfTmp;     // a waterfall line with the interference subtracted (used by the DSP thread only)

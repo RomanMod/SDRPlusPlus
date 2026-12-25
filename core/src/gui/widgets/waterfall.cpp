@@ -656,7 +656,7 @@ namespace ImGui {
         const float belowTools = by + rh + (8.0f * ui);
 
         // 0. Where the recorded snapshot has its lines (small marks on the bottom edge): a stick without a mark is not in the snapshot
-        if (subtractRfi) {
+        if (subtractRfi && useSweepRec) {
             std::vector<RfiLineW> ls;
             {
                 std::lock_guard<std::mutex> lck(rfiMtx);
@@ -969,17 +969,25 @@ namespace ImGui {
                 if (xPeak < xa || xPeak > xb) { continue; }
             }
             LabelSlot* slot = NULL;
+            double slotDist = std::max<double>(8.0 * pxHz, 3000.0);
             for (LabelSlot& sl : labelSlots) {
-                if (fabs(sl.freq - freq) <= std::max<double>(4.0 * pxHz, 1500.0)) { slot = &sl; break; }
+                if (fabs(sl.freq - freq) <= slotDist) {
+                    slotDist = fabs(sl.freq - freq);
+                    slot = &sl;
+                }
             }
             if (slot != NULL) {
                 slot->pending = std::max<float>(slot->pending, level);
+                slot->freq = freq;
+                if (fabs(freq - slot->drawFreq) > 2.0 * pxHz) { slot->drawFreq = freq; }
                 slot->seen = nowLbl;
                 slot->kind = pc.kind;
             }
             else if (labelSlots.size() < 32) {
                 LabelSlot sl;
                 sl.freq = freq;
+                sl.drawFreq = freq;
+                sl.textFreq = freq;
                 sl.level = level;
                 sl.pending = level;
                 sl.kind = pc.kind;
@@ -989,14 +997,15 @@ namespace ImGui {
             }
         }
 
-        // 6. A label stays for 2 s after its peak was last seen; the level in it changes at most once a second (the highest of that second)
+        // 6. A label stays for 1 s after its peak was last seen; the level in it changes at most once a second (the highest of that second)
         labelSlots.erase(std::remove_if(labelSlots.begin(), labelSlots.end(),
-                                        [&](const LabelSlot& sl) { return nowLbl - sl.seen > std::chrono::milliseconds(2000) || sl.freq < lowerFreq || sl.freq > upperFreq; }),
+                                        [&](const LabelSlot& sl) { return nowLbl - sl.seen > std::chrono::milliseconds(1000) || sl.freq < lowerFreq || sl.freq > upperFreq; }),
                          labelSlots.end());
         for (LabelSlot& sl : labelSlots) {
             if (nowLbl - sl.textAt < std::chrono::milliseconds(1000)) { continue; }
             if (sl.pending > -999.0f) { sl.level = sl.pending; }
             sl.pending = -1000.0f;
+            sl.textFreq = sl.freq;
             sl.textAt = nowLbl;
         }
 
@@ -1011,10 +1020,20 @@ namespace ImGui {
             toolsRight = std::max<float>(toolsRight, b.b.x);
             toolsBottom = std::max<float>(toolsBottom, b.b.y);
         }
-        for (const LabelSlot& sl : labelSlots) {
+        // Labels of peaks that are there now come first, so a left-over one never stands next to the live one
+        std::vector<const LabelSlot*> order;
+        for (int pass = 0; pass < 2; pass++) {
+            for (const LabelSlot& sl : labelSlots) {
+                const bool live = (nowLbl - sl.seen) < std::chrono::milliseconds(300);
+                if (live == (pass == 0)) { order.push_back(&sl); }
+            }
+        }
+        float centers[kMaxPeakLabels];
+        for (const LabelSlot* slp : order) {
+            const LabelSlot& sl = *slp;
             if (count >= kMaxPeakLabels) { break; }
             char fbuf[48], dbuf[24];
-            formatPeakFreq(sl.freq, resHz, fbuf, sizeof(fbuf));
+            formatPeakFreq(sl.textFreq, resHz, fbuf, sizeof(fbuf));
             if (sl.kind == 1) { strncat(fbuf, " image?", sizeof(fbuf) - strlen(fbuf) - 1); }
             else if (sl.kind == 2) { strncat(fbuf, " DC/LO?", sizeof(fbuf) - strlen(fbuf) - 1); }
             snprintf(dbuf, sizeof(dbuf), "%.0f dB", sl.level);
@@ -1023,7 +1042,12 @@ namespace ImGui {
             const float w = std::max<float>(s1.x, s2.x) + (2.0f * pad);
             const float h = s1.y + s2.y + pad;
             if (w > (float)n - 4.0f) { continue; }
-            const float x = fftAreaMin.x + (float)((sl.freq - lowerFreq) * horizScale);
+            const float x = fftAreaMin.x + (float)((sl.drawFreq - lowerFreq) * horizScale);
+            bool twin = false; // closer than most of a label to one that is already there
+            for (int i = 0; i < count; i++) {
+                if (fabsf(x - centers[i]) < 0.75f * w) { twin = true; break; }
+            }
+            if (twin) { continue; }
             const float left = std::clamp<float>(x - (w * 0.5f), fftAreaMin.x + 2.0f, fftAreaMax.x - w - 2.0f);
             Box bx = { left, left + w, 0.0f, 0.0f };
             bool ok = false;
@@ -1037,6 +1061,7 @@ namespace ImGui {
                 }
             }
             if (!ok) { continue; }
+            centers[count] = x;
             boxes[count++] = bx;
 
             // Orange: not a signal (mirror image or a spur that follows the center)
@@ -1227,8 +1252,25 @@ namespace ImGui {
                 if (bgCopy[(size_t)k] > m) { m = bgCopy[(size_t)k]; }
             }
             if (m > -999.0f && snapGain >= 0.0f && rfiCurGain >= 0.0f) { m += rfiCurGain - snapGain; }
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            if (scrStep > 0.0 && !scrBg.empty()) {
+                const long sa = std::max<long>(0, (long)floor((f - 5000.0 - scrF0) / scrStep));
+                const long se = std::min<long>((long)scrBg.size(), (long)ceil((f + 5000.0 - scrF0) / scrStep));
+                float sm = -1000.0f;
+                for (long k = sa; k < se; k++) {
+                    if (scrBg[(size_t)k] > sm) { sm = scrBg[(size_t)k]; }
+                }
+                if (sm > -999.0f && scrGain >= 0.0f && rfiCurGain >= 0.0f) { sm += rfiCurGain - scrGain; }
+                m = std::max<float>(m, sm);
+            }
             return m;
         };
+        {
+            std::lock_guard<std::mutex> lck(rfiMtx);
+            if (!scrBg.empty()) { snprintf(b, sizeof(b), "screen snapshot: %.4f-%.4f MHz, margin %.0f dB", scrF0 / 1e6, (scrF0 + (scrStep * (double)scrBg.size())) / 1e6, scrMargin); }
+            else { snprintf(b, sizeof(b), "screen snapshot: none"); }
+        }
+        out.push_back(b);
         double covered = 0.0;
         if (haveProf) { covered = std::max<double>(0.0, std::min<double>(upperFreq, pEnd) - std::max<double>(lowerFreq, pF0)) / viewBandwidth; }
         snprintf(b, sizeof(b), "the snapshot covers %d%% of the screen", (int)lround(covered * 100.0));
@@ -1285,7 +1327,7 @@ namespace ImGui {
             if (fabs(f - centerFreq) <= std::max<double>(5000.0, 2.0 * pxHz)) {
                 why = "this is the receiver's own DC spike at the tuned center frequency: it moves with the tuning, so no snapshot can hold it (try IQ Correction in the Source menu)";
             }
-            else if (rfiWipe && !rfiBg.empty() && rfiBgStep > 0.0 && f >= rfiBgF0 && f < rfiBgF0 + (rfiBgStep * (double)rfiBg.size())) {
+            else if (recorded(f) > -999.0f) {
                 why = "it rose more than the margin above the recorded background: your signal, or interference that changed since the recording";
             }
             else if (ln != NULL) {
@@ -1345,6 +1387,32 @@ namespace ImGui {
         }
     }
 
+    void WaterFall::setScreenBackground(const std::vector<float>& levelDb, double f0, double stepHz, float gainDb) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        scrBg = levelDb;
+        scrF0 = f0;
+        scrStep = stepHz;
+        scrGain = gainDb;
+        rfiVersion++;
+    }
+
+    void WaterFall::setSnapshotUse(bool sweep, bool screen) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        if (sweep != useSweepRec || screen != useScreenRec) {
+            useSweepRec = sweep;
+            useScreenRec = screen;
+            rfiVersion++;
+        }
+    }
+
+    void WaterFall::setScreenMargin(float marginDb) {
+        std::lock_guard<std::mutex> lck(rfiMtx);
+        if (marginDb != scrMargin) {
+            scrMargin = marginDb;
+            rfiVersion++;
+        }
+    }
+
     void WaterFall::setRfiProfileStrength(float strength) {
         strength = std::clamp<float>(strength, 0.0f, 1.0f);
         std::lock_guard<std::mutex> lck(rfiMtx);
@@ -1370,9 +1438,11 @@ namespace ImGui {
             snapGain = rfiGainW;
 
             // [RFI-WIPE-BEGIN]
-            // Remove everything that was recorded: what does not rise clearly above the record becomes the noise floor. This replaces
-            // the two subtractions below.
-            if (rfiWipe && !rfiBg.empty() && rfiBgStep > 0.0 && n >= 16 && viewBandwidth > 0.0) {
+            // Remove everything that was recorded: what does not rise clearly above the record becomes the noise floor. There are two
+            // independent records, the screen snapshot and the sweep's; a pixel goes when either of them explains it.
+            const bool useSweep = useSweepRec && rfiWipe && !rfiBg.empty() && rfiBgStep > 0.0;
+            const bool useScreen = useScreenRec && !scrBg.empty() && scrStep > 0.0;
+            if ((useSweep || useScreen) && n >= 16 && viewBandwidth > 0.0) {
                 std::vector<float> v;
                 v.reserve((size_t)n);
                 for (int i = 0; i < n; i++) {
@@ -1382,23 +1452,30 @@ namespace ImGui {
                 std::nth_element(v.begin(), v.begin() + (long)(v.size() / 4), v.end());
                 const float floorDb = v[v.size() / 4]; // the noise floor of the live line
                 const double pHz = viewBandwidth / (double)n;
-                const float gd = (snapGain >= 0.0f && curGain >= 0.0f) ? (curGain - snapGain) : 0.0f;
-                const long N = (long)rfiBg.size();
-                const double guard = 5000.0; // Hz on both sides: small frequency drift and the skirts of strong peaks
-                for (int i = 0; i < n; i++) {
-                    const double fa = lowerFreq + ((double)i * pHz);
-                    const long a = std::max<long>(0, (long)floor((fa - guard - rfiBgF0) / rfiBgStep));
-                    const long b = std::min<long>(N, (long)ceil((fa + pHz + guard - rfiBgF0) / rfiBgStep));
+                // Is the pixel starting at fa explained by this record?
+                auto explained = [&](const std::vector<float>& rec, double f0, double step, float recGain, float margin, double fa, float live) {
+                    const double guard = 5000.0; // Hz on both sides: small frequency drift and the skirts of strong peaks
+                    const long a = std::max<long>(0, (long)floor((fa - guard - f0) / step));
+                    const long b = std::min<long>((long)rec.size(), (long)ceil((fa + pHz + guard - f0) / step));
                     float bg = -1000.0f;
                     for (long k = a; k < b; k++) {
-                        if (rfiBg[(size_t)k] > bg) { bg = rfiBg[(size_t)k]; } // NaN never compares greater
+                        if (rec[(size_t)k] > bg) { bg = rec[(size_t)k]; } // NaN never compares greater
                     }
-                    if (bg <= -999.0f) { continue; } // not recorded here: left as it is
-                    if (dst[i] <= std::max<float>(bg + gd, floorDb) + rfiWipeMargin) { dst[i] = floorDb; }
+                    if (bg <= -999.0f) { return false; } // not recorded here
+                    const float gd = (recGain >= 0.0f && curGain >= 0.0f) ? (curGain - recGain) : 0.0f;
+                    return live <= std::max<float>(bg + gd, floorDb) + margin;
+                };
+                for (int i = 0; i < n; i++) {
+                    const double fa = lowerFreq + ((double)i * pHz);
+                    if ((useScreen && explained(scrBg, scrF0, scrStep, scrGain, scrMargin, fa, dst[i])) ||
+                        (useSweep && explained(rfiBg, rfiBgF0, rfiBgStep, snapGain, rfiWipeMargin, fa, dst[i]))) {
+                        dst[i] = floorDb;
+                    }
                 }
-                return;
+                if (useSweep) { return; } // otherwise the sweep's record, if any, is still subtracted the other way below
             }
             // [RFI-WIPE-END]
+            if (!useSweepRec) { return; } // the sweep's snapshot is switched off
 
             // [RFI-PROFILE-SUB-BEGIN]
             // Broad interference first: in every pixel the recorded excess power (humps, raised noise) is taken away from the live
