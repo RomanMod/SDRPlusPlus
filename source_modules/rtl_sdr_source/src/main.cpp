@@ -552,7 +552,23 @@ private:
             }
         }
         else {
-            if (ImGui::SliderInt(CONCAT("##_rtlsdr_gain_", _this->name), &_this->gainId, 0, _this->gainList.size() - 1, _this->dbTxt)) {
+            // - and + on both sides of the slider: one step of the tuner's gain table per tap
+            const float bw = ImGui::GetFrameHeight() * 1.4f;
+            const float avail = ImGui::GetContentRegionAvail().x;
+            bool gainChanged = false;
+            if (ImGui::Button(CONCAT("-##_rtlsdr_gain_dn_", _this->name), ImVec2(bw, 0)) && _this->gainId > 0) {
+                _this->gainId--;
+                gainChanged = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(avail - (2.0f * (bw + ImGui::GetStyle().ItemSpacing.x)));
+            gainChanged |= ImGui::SliderInt(CONCAT("##_rtlsdr_gain_", _this->name), &_this->gainId, 0, _this->gainList.size() - 1, _this->dbTxt);
+            ImGui::SameLine();
+            if (ImGui::Button(CONCAT("+##_rtlsdr_gain_up_", _this->name), ImVec2(bw, 0)) && _this->gainId < (int)_this->gainList.size() - 1) {
+                _this->gainId++;
+                gainChanged = true;
+            }
+            if (gainChanged) {
                 _this->updateGainTxt();
                 if (_this->running) {
                     rtlsdr_set_tuner_gain(_this->openDev, _this->gainList[_this->gainId]);

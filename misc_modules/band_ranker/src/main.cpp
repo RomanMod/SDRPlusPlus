@@ -277,7 +277,7 @@ struct Settings {
         resId = std::clamp<int>(resId, 0, 4);
         topN = std::clamp<int>(topN, 1, 50);
         dsBranch = std::clamp<int>(dsBranch, 1, 2);
-        dongle = std::clamp<int>(dongle, 0, 2);
+        dongle = 0; // always auto-detect (the manual choice was removed from the menu)
         passes = std::clamp<int>(passes, 1, 5);
         driftSpeedId = std::clamp<int>(driftSpeedId, 0, 10);
         driftMode = std::clamp<int>(driftMode, 0, 1);
@@ -592,6 +592,8 @@ private:
     }
 
     bool fitWasOn = false;
+    float fitLo = -1.0f, fitHi = -1.0f;
+    double fitBand = 0.0;
     double fitPrevBw = 0.0, fitPrevOff = 0.0;
 
     // With "Fit the screen to the window" the view always shows exactly the useful window (the zoom slider follows)
@@ -613,6 +615,12 @@ private:
             fitPrevBw = gui::waterfall.getViewBandwidth();
             fitPrevOff = gui::waterfall.getViewOffset();
         }
+        else if (st.winLo == fitLo && st.winHi == fitHi && BW == fitBand) {
+            return; // already zoomed: the finger may move and zoom the scale from here
+        }
+        fitLo = st.winLo;
+        fitHi = st.winHi;
+        fitBand = BW;
         const double width = std::clamp<double>((double)(st.winHi - st.winLo) * BW, 1000.0, BW);
         gui::waterfall.setViewBandwidth(width);
         gui::waterfall.setViewOffset((0.5 * (double)(st.winLo + st.winHi) - 0.5) * BW);
@@ -1395,19 +1403,10 @@ private:
             }
         }
 
-        if (ImGui::CollapsingHeader("Dongle and Direct Sampling (RTL-SDR)##br_h2")) {
-            ImGui::LeftLabel("Dongle");
-            ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-            ch |= ImGui::Combo("##br_dongle", &st.dongle, "Auto-detect\0" "Generic RTL (Direct Sampling below 24 MHz)\0" "RTL-SDR Blog V4 (built-in upconverter)\0");
-            if (!rtl) { ImGui::TextWrapped("RTL-SDR is not the selected source: no hints, no switching."); }
-            else if (kind == 2) { ImGui::TextWrapped("RTL-SDR Blog V4: Direct Sampling stays OFF. Reminders about I/Q are disabled."); }
-            else if (kind == 1) { ImGui::TextWrapped("Generic RTL-SDR: Direct Sampling is needed below 24 MHz."); }
-            else { ImGui::TextWrapped("Dongle type is not known yet. Press Play once, or choose the type manually."); }
-            if (st.dongle == 1 || kind == 1) {
-                // Only for dongles without a built-in upconverter
-                ch |= ImGui::Checkbox("Remind me below 24 MHz##br_warn", &st.warnLowBand);
-                ch |= ImGui::Checkbox("Switch automatically, don't ask##br_auto", &st.autoSwitchDS);
-            }
+        // Only a generic RTL-SDR (no built-in upconverter) has anything to choose here; the dongle type is detected by itself
+        if (rtl && kind == 1 && ImGui::CollapsingHeader("Direct Sampling (below 24 MHz)##br_h2")) {
+            ch |= ImGui::Checkbox("Remind me below 24 MHz##br_warn", &st.warnLowBand);
+            ch |= ImGui::Checkbox("Switch automatically, don't ask##br_auto", &st.autoSwitchDS);
         }
 
         if (ImGui::CollapsingHeader("Auto tune (smooth drift)##br_hdrift")) {
@@ -1431,7 +1430,7 @@ private:
             if (ImGui::Button("Forward >>##br_dfwd", ImVec2(bw3, 0))) { _this->startDrift(1); }
             if (dir > 0) { popOnColors(); }
             double cur = 0.0;
-            if (!_this->driftPosition(cur)) { ImGui::TextUnformatted("No tuned frequency (no VFO)."); }
+            if (!_this->driftPosition(cur)) { ImGui::TextWrapped("No tuned frequency (no VFO): \"Tuned frequency only\" needs the Radio module. Choose \"Whole scale\"."); }
             else if (dir == 0) { ImGui::Text("Stopped at %.4f MHz", cur / 1e6); }
             else { ImGui::Text("%s at %.1f kHz/s: %.4f MHz", dir > 0 ? "Forward" : "Back", driftRate(st.driftSpeedId) / 1000.0, cur / 1e6); }
         }
@@ -1711,16 +1710,29 @@ private:
             {
                 int lo = (int)lroundf(st.winLo * 100.0f);
                 int hi = (int)lroundf(st.winHi * 100.0f);
-                ImGui::LeftLabel("Window start (0-100)");
-                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-                if (ImGui::SliderInt("##br_wlo", &lo, 0, 98)) {
+                // [-] slider [+]
+                const float sbw = ImGui::GetFrameHeight() * 1.4f;
+                const float slw = w - (2.0f * (sbw + ImGui::GetStyle().ItemSpacing.x));
+                auto stepped = [&](const char* id, int* v, int vmin, int vmax) {
+                    bool changed = false;
+                    ImGui::PushID(id);
+                    if (ImGui::Button("-", ImVec2(sbw, 0)) && *v > vmin) { (*v)--; changed = true; }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(slw);
+                    changed |= ImGui::SliderInt("##v", v, vmin, vmax);
+                    ImGui::SameLine();
+                    if (ImGui::Button("+", ImVec2(sbw, 0)) && *v < vmax) { (*v)++; changed = true; }
+                    ImGui::PopID();
+                    return changed;
+                };
+                ImGui::TextUnformatted("Window start (0-100)");
+                if (stepped("br_wlo", &lo, 0, 98)) {
                     st.winLo = (float)lo / 100.0f;
                     if (st.winHi < st.winLo + 0.02f) { st.winHi = st.winLo + 0.02f; }
                     ch = true;
                 }
-                ImGui::LeftLabel("Window end (0-100)");
-                ImGui::SetNextItemWidth(w - ImGui::GetCursorPosX());
-                if (ImGui::SliderInt("##br_whi", &hi, 2, 100)) {
+                ImGui::TextUnformatted("Window end (0-100)");
+                if (stepped("br_whi", &hi, 2, 100)) {
                     st.winHi = (float)hi / 100.0f;
                     if (st.winLo > st.winHi - 0.02f) { st.winLo = st.winHi - 0.02f; }
                     ch = true;

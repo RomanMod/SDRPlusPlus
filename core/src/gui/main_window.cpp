@@ -333,7 +333,8 @@ void MainWindow::drawSidePanel() {
     const float ui = style::uiScale;
     const ImVec4 on(0.15f, 0.5f, 0.2f, 1.0f);
     const float full = ImGui::GetContentRegionAvail().x;
-    if (ImGui::Button(sidePanelOpen ? "Hide >>##sdrpp_side" : "<<##sdrpp_side", ImVec2(full, 24.0f * ui))) {
+    // folded away, the whole strip is the button that brings it back
+    if (ImGui::Button(sidePanelOpen ? "Hide >>##sdrpp_side" : "<<##sdrpp_side", ImVec2(full, sidePanelOpen ? (24.0f * ui) : ImGui::GetContentRegionAvail().y))) {
         sidePanelOpen = !sidePanelOpen;
         core::configManager.acquire();
         core::configManager.conf["sidePanelOpen"] = sidePanelOpen;
@@ -394,7 +395,9 @@ void MainWindow::drawSidePanel() {
     // ---- automatic colours: once, and all the time
     {
         const ImVec2 first = groupBegin();
-        if (groupBtn("Auto1##sdrpp_q_auto", false)) {
+        static double onceUntil = 0.0; // the one-time button stays green for 3 s after a tap
+        if (groupBtn("1x##sdrpp_q_auto", ImGui::GetTime() < onceUntil)) {
+            onceUntil = ImGui::GetTime() + 3.0;
             float floorDb, peakDb;
             if (gui::waterfall.measureLevels(floorDb, peakDb)) {
                 fftMin = std::clamp<float>(floorDb - 4.0f, -160.0f, -30.0f);
@@ -419,7 +422,7 @@ void MainWindow::drawSidePanel() {
         if (shiftAvailable) { ImGui::SameLine(); }
     }
     if (shiftAvailable) {
-        static const char* shortSpeed[shiftSpeedCount] = { ".5k/s", "1k/s", "2k/s", "5k/s", "10k/s", "25k/s", "50k/s", ".1M/s", ".25M/s", ".5M/s", "1M/s" };
+        static const char* shortSpeed[shiftSpeedCount] = { ".5k", "1k", "2k", "5k", "10k", "25k", "50k", ".1M", ".25M", ".5M", "1M" };
         char lab[32];
         snprintf(lab, sizeof(lab), "%s##sdrpp_q_spd", shortSpeed[std::clamp<int>(shiftSpeedId, 0, shiftSpeedCount - 1)]);
         if (ImGui::Button(lab, bs)) { ImGui::OpenPopup("##sdrpp_side_speed"); }
@@ -439,13 +442,15 @@ void MainWindow::drawSidePanel() {
     const float third = (full - (2.0f * gap)) / 3.0f;
     if (ImGui::Button("-##sdrpp_q_wfdn", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate - ((rate <= 5) ? 1 : 5)); }
     ImGui::SameLine();
-    const float textX = ImGui::GetCursorPosX();
-    char rt[16];
-    snprintf(rt, sizeof(rt), "%d/s", rate);
-    ImGui::SetCursorPosX(textX + std::max<float>(0.0f, (third - ImGui::CalcTextSize(rt).x) / 2.0f));
-    ImGui::TextUnformatted(rt);
+    // the middle button shows the speed; a tap pauses the waterfall, another one lets it run again
+    char rt[32];
+    if (gui::waterfall.wfPaused) { snprintf(rt, sizeof(rt), "||##sdrpp_q_wfp"); }
+    else { snprintf(rt, sizeof(rt), "%d##sdrpp_q_wfp", rate); }
+    const bool paused = gui::waterfall.wfPaused;
+    if (paused) { pushOnColors(on); }
+    if (ImGui::Button(rt, ImVec2(third, bs.y))) { gui::waterfall.wfPaused = !gui::waterfall.wfPaused; }
+    if (paused) { ImGui::PopStyleColor(3); }
     ImGui::SameLine();
-    ImGui::SetCursorPosX(textX + third + gap);
     if (ImGui::Button("+##sdrpp_q_wfup", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate + ((rate < 5) ? 1 : 5)); }
 
     // ---- the three sliders
@@ -453,7 +458,7 @@ void MainWindow::drawSidePanel() {
     const ImVec2 pm(colW, 22.0f * ui);
     const float left = ImGui::GetCursorPosX();
     const float top = ImGui::GetCursorPosY();
-    const float sliderH = std::max<float>(45.0f * ui, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeight() - (2.0f * pm.y) - (4.0f * ImGui::GetStyle().ItemSpacing.y));
+    const float sliderH = std::max<float>(45.0f * ui, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeight() - (2.0f * pm.y) - (4.0f * ImGui::GetStyle().ItemSpacing.y) - (6.0f * ui));
     const ImVec2 wfSliderSize(20.0f * ui, sliderH);
     // column n: title, +, (the slider is drawn by the caller), -
     auto column = [&](int n, const char* title, float* value, float vMin, float vMax, const char* id, int& step) {
@@ -473,7 +478,7 @@ void MainWindow::drawSidePanel() {
     };
 
     int step;
-    bool zoomChanged = column(0, "Zoom", &bw, 1.0f, 0.0f, "##_7_", step);
+    bool zoomChanged = column(0, "Zm", &bw, 1.0f, 0.0f, "##_7_", step);
     if (step > 0) { bw = bw * 0.85f; zoomChanged = true; }
     if (step < 0) { bw = std::min<float>(1.0f, std::max<float>(bw, 0.03f) / 0.85f); zoomChanged = true; }
     if (zoomChanged) {
@@ -782,8 +787,8 @@ void MainWindow::draw() {
     if (showMenu) {
         ImGui::Columns(3, "WindowColumns", false);
         ImGui::SetColumnWidth(0, menuWidth);
-        ImGui::SetColumnWidth(1, std::max<int>(winSize.x - menuWidth - ((sidePanelOpen ? 116.0f : 24.0f) * style::uiScale), 100.0f * style::uiScale));
-        ImGui::SetColumnWidth(2, (sidePanelOpen ? 116.0f : 24.0f) * style::uiScale);
+        ImGui::SetColumnWidth(1, std::max<int>(winSize.x - menuWidth - ((sidePanelOpen ? 116.0f : 42.0f) * style::uiScale), 100.0f * style::uiScale));
+        ImGui::SetColumnWidth(2, (sidePanelOpen ? 116.0f : 42.0f) * style::uiScale);
         ImGui::BeginChild("Left Column");
 
         if (gui::menu.draw(firstMenuRender)) {
@@ -843,8 +848,8 @@ void MainWindow::draw() {
         // When hiding the menu bar
         ImGui::Columns(3, "WindowColumns", false);
         ImGui::SetColumnWidth(0, 8 * style::uiScale);
-        ImGui::SetColumnWidth(1, winSize.x - ((8.0f + (sidePanelOpen ? 116.0f : 24.0f)) * style::uiScale));
-        ImGui::SetColumnWidth(2, (sidePanelOpen ? 116.0f : 24.0f) * style::uiScale);
+        ImGui::SetColumnWidth(1, winSize.x - ((8.0f + (sidePanelOpen ? 116.0f : 42.0f)) * style::uiScale));
+        ImGui::SetColumnWidth(2, (sidePanelOpen ? 116.0f : 42.0f) * style::uiScale);
     }
 
     // Right Column
@@ -919,7 +924,7 @@ void MainWindow::draw() {
     }
 
     ImGui::NextColumn();
-    ImGui::BeginChild("WaterfallControls");
+    ImGui::BeginChild("WaterfallControls", ImVec2(0, 0), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawSidePanel();
     ImGui::EndChild();
 

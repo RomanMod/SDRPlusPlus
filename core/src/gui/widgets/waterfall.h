@@ -246,6 +246,9 @@ namespace ImGui {
         double markerFreq[2] = { 0.0, 0.0 };
         bool toolsOpen = false;
 
+        // [FEATURE] Pause: the waterfall stops scrolling, the graph stays live
+        bool wfPaused = false;
+
         // [FEATURE] Spectrum normalization (flattens the noise floor of the displayed FFT)
         bool normalizeSpectrum = false;
         bool normalizeRefFollowsScale = true; // true: baseline = fftMin + 20% of the scale, false: use normalizeRefDb

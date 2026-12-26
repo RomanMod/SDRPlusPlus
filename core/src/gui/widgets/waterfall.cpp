@@ -446,9 +446,9 @@ namespace ImGui {
     static std::string fmtFreqTool(double f) {
         char b[48];
         const double a = fabs(f);
-        if (a >= 1e9) { snprintf(b, sizeof(b), "%.6f GHz", f / 1e9); }
-        else if (a >= 1e6) { snprintf(b, sizeof(b), "%.6f MHz", f / 1e6); }
-        else if (a >= 1e3) { snprintf(b, sizeof(b), "%.3f kHz", f / 1e3); }
+        if (a >= 1e9) { snprintf(b, sizeof(b), "%.5f GHz", f / 1e9); }
+        else if (a >= 1e6) { snprintf(b, sizeof(b), "%.3f MHz", f / 1e6); }
+        else if (a >= 1e3) { snprintf(b, sizeof(b), "%.1f kHz", f / 1e3); }
         else { snprintf(b, sizeof(b), "%.0f Hz", f); }
         return std::string(b);
     }
@@ -506,7 +506,8 @@ namespace ImGui {
         const float grab = 14.0f * style::uiScale;
         float bestD = grab;
         int target = 0;
-        if (in(fftAreaMin, fftAreaMax) && !(toolsPanelVisible && in(toolsPanelMin, toolsPanelMax))) {
+        const bool onAxis = mp.x >= fftAreaMin.x - (45.0f * style::uiScale) && mp.x < fftAreaMin.x && mp.y >= fftAreaMin.y && mp.y <= fftAreaMax.y;
+        if ((in(fftAreaMin, fftAreaMax) || onAxis) && !(toolsPanelVisible && in(toolsPanelMin, toolsPanelMax))) {
             if (peakLineOn && showPeakLabels) {
                 const float y = fftAreaMax.y - ((peakLineDb - fftMin) * sf);
                 const float d = fabsf(mp.y - std::clamp<float>(y, fftAreaMin.y, fftAreaMax.y));
@@ -653,7 +654,6 @@ namespace ImGui {
             toolsPanelMin = ImVec2(fftAreaMin.x + (2.0f * ui), fftAreaMin.y + (2.0f * ui));
             toolsPanelMax = ImVec2(stripRight + gap, by + rh + gap);
         }
-        const float belowTools = by + rh + (8.0f * ui);
 
         // 0. Where the recorded snapshot has its lines (small marks on the bottom edge): a stick without a mark is not in the snapshot
         if (subtractRfi && useSweepRec) {
@@ -677,47 +677,48 @@ namespace ImGui {
             for (float x = fftAreaMin.x; x < fftAreaMax.x; x += 14.0f * ui) {
                 dl->AddLine(ImVec2(x, y), ImVec2(std::min<float>(x + 8.0f * ui, fftAreaMax.x), y), col, 1.5f * ui);
             }
-            char t[64];
-            const bool outside = (yRaw < fftAreaMin.y) || (yRaw > fftAreaMax.y);
-            snprintf(t, sizeof(t), outside ? "labels above %.0f dB (outside the scale)" : "labels above %.0f dB", peakLineDb);
+            // The value is a tag on the Y axis, at the height of the line
+            char t[32];
+            snprintf(t, sizeof(t), "%.0f", peakLineDb);
             const ImVec2 ts = txtSize(t);
-            const float ty = (y < fftAreaMin.y + ts.y + (6.0f * ui)) ? (y + (3.0f * ui)) : (y - ts.y - (2.0f * ui));
-            drawTxt(ImVec2(fftAreaMax.x - ts.x - (6.0f * ui), ty), col, t);
+            const float ty = std::clamp<float>(y - (ts.y / 2.0f), fftAreaMin.y, fftAreaMax.y - ts.y);
+            dl->AddRectFilled(ImVec2(fftAreaMin.x - ts.x - (8.0f * ui), ty - (2.0f * ui)), ImVec2(fftAreaMin.x - (1.0f * ui), ty + ts.y + (2.0f * ui)), col, 3.0f * ui);
+            drawTxt(ImVec2(fftAreaMin.x - ts.x - (4.0f * ui), ty), IM_COL32(0, 0, 0, 255), t);
         }
 
         // 2. The markers
         const ImU32 mcol[2] = { IM_COL32(90, 220, 255, 235), IM_COL32(255, 130, 225, 235) };
         const float lh = fs + (2.0f * ui);
+        float usedLeft = 0.0f, usedRight = -1.0f; // the label of marker 1, so that marker 2's stays clear of it
+        float stripRightEdge = fftAreaMin.x;
+        for (const ToolBtn& tb : toolBtns) { stripRightEdge = std::max<float>(stripRightEdge, tb.b.x); }
         for (int k = 0; k < 2; k++) {
             if (!markerOn[k]) { continue; }
-            const float ly = belowTools + ((float)k * ((2.0f * lh) + (8.0f * ui)));
-            char t1[64], t2[32];
-            snprintf(t1, sizeof(t1), "M%d  %s", k + 1, fmtFreqTool(markerFreq[k]).c_str());
-            if (markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq) {
-                // Off screen: a note at the edge where it is
-                const bool left = markerFreq[k] < lowerFreq;
-                snprintf(t2, sizeof(t2), left ? "<" : ">");
-                const ImVec2 s1 = txtSize(t1);
-                const float tx = left ? (fftAreaMin.x + (4.0f * ui)) : (fftAreaMax.x - s1.x - (22.0f * ui));
-                dl->AddRectFilled(ImVec2(tx - (3.0f * ui), ly), ImVec2(tx + s1.x + (18.0f * ui), ly + lh + (2.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
-                drawTxt(ImVec2(tx + (left ? (14.0f * ui) : 0.0f), ly + (1.0f * ui)), mcol[k], t1);
-                drawTxt(ImVec2(left ? tx : (tx + s1.x + (6.0f * ui)), ly + (1.0f * ui)), mcol[k], t2);
-                continue;
+            const bool off = markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq;
+            const float x = off ? ((markerFreq[k] < lowerFreq) ? fftAreaMin.x : fftAreaMax.x)
+                                : fftAreaMin.x + (float)(((markerFreq[k] - lowerFreq) / viewBandwidth) * (double)fftW);
+            if (!off) {
+                // thin and see-through: the top of the peak under it stays visible
+                const ImU32 faint = (mcol[k] & ~IM_COL32_A_MASK) | ((ImU32)80 << IM_COL32_A_SHIFT);
+                for (float y = fftAreaMin.y + lh + (4.0f * ui); y < fftAreaMax.y; y += 10.0f * ui) {
+                    dl->AddLine(ImVec2(x, y), ImVec2(x, std::min<float>(y + 5.0f * ui, fftAreaMax.y)), faint, 1.0f * ui);
+                }
+                dl->AddTriangleFilled(ImVec2(x - 4.0f * ui, fftAreaMax.y - 8.0f * ui), ImVec2(x + 4.0f * ui, fftAreaMax.y - 8.0f * ui), ImVec2(x, fftAreaMax.y), mcol[k]);
             }
-            const float x = fftAreaMin.x + (float)(((markerFreq[k] - lowerFreq) / viewBandwidth) * (double)fftW);
-            for (float y = fftAreaMin.y + 1.0f; y < fftAreaMax.y; y += 10.0f * ui) {
-                dl->AddLine(ImVec2(x, y), ImVec2(x, std::min<float>(y + 6.0f * ui, fftAreaMax.y)), mcol[k], 1.5f * ui);
-            }
-            dl->AddTriangleFilled(ImVec2(x - 5.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x + 5.0f * ui, fftAreaMin.y + 1.0f), ImVec2(x, fftAreaMin.y + 8.0f * ui), mcol[k]);
+            char t1[96];
             float lv;
-            if (levelAt(markerFreq[k], lv)) { snprintf(t2, sizeof(t2), "%.1f dB", lv); }
-            else { t2[0] = 0; }
-            const ImVec2 s1 = txtSize(t1);
-            const float bw = std::max<float>(s1.x, txtSize(t2).x) + (8.0f * ui);
-            const float lx = (x + (6.0f * ui) + bw < fftAreaMax.x) ? (x + (6.0f * ui)) : (x - (6.0f * ui) - bw);
-            dl->AddRectFilled(ImVec2(lx, ly), ImVec2(lx + bw, ly + (2.0f * lh) + (2.0f * ui)), IM_COL32(0, 0, 0, 170), 3.0f * ui);
-            drawTxt(ImVec2(lx + (4.0f * ui), ly + (1.0f * ui)), mcol[k], t1);
-            drawTxt(ImVec2(lx + (4.0f * ui), ly + (1.0f * ui) + lh), mcol[k], t2);
+            if (!off && levelAt(markerFreq[k], lv)) { snprintf(t1, sizeof(t1), "M%d %s  %.0f dB", k + 1, fmtFreqTool(markerFreq[k]).c_str(), lv); }
+            else { snprintf(t1, sizeof(t1), "M%d %s%s", k + 1, fmtFreqTool(markerFreq[k]).c_str(), off ? ((markerFreq[k] < lowerFreq) ? " <" : " >") : ""); }
+            const float bw = txtSize(t1).x + (8.0f * ui);
+            const float minX = stripRightEdge + (4.0f * ui);
+            float lx = std::clamp<float>(x - (bw / 2.0f), minX, std::max<float>(minX, fftAreaMax.x - bw));
+            if (usedRight > usedLeft && lx < usedRight + (4.0f * ui) && lx + bw > usedLeft - (4.0f * ui)) {
+                lx = (usedRight + (4.0f * ui) + bw <= fftAreaMax.x) ? (usedRight + (4.0f * ui)) : std::max<float>(minX, usedLeft - bw - (4.0f * ui));
+            }
+            usedLeft = lx;
+            usedRight = lx + bw;
+            dl->AddRectFilled(ImVec2(lx, fftAreaMin.y), ImVec2(lx + bw, fftAreaMin.y + lh + (2.0f * ui)), IM_COL32(0, 0, 0, 200), 3.0f * ui);
+            drawTxt(ImVec2(lx + (4.0f * ui), fftAreaMin.y + (1.0f * ui)), mcol[k], t1);
         }
 
         // 3. The difference between the markers: at the bottom of the graph, away from the buttons
@@ -1052,7 +1053,7 @@ namespace ImGui {
             Box bx = { left, left + w, 0.0f, 0.0f };
             bool ok = false;
             for (int row = 0; row < 2 && !ok; row++) {
-                bx.top = fftAreaMin.y + 2.0f + ((float)row * (h + markerH + 2.0f));
+                bx.top = fftAreaMin.y + 2.0f + ((markerOn[0] || markerOn[1]) ? (fontSize + (4.0f * style::uiScale)) : 0.0f) + ((float)row * (h + markerH + 2.0f));
                 if (bx.left < toolsRight && bx.top < toolsBottom) { bx.top = toolsBottom + 2.0f + ((float)row * (h + markerH + 2.0f)); }
                 bx.bottom = bx.top + h;
                 ok = true;
@@ -2269,13 +2270,14 @@ namespace ImGui {
     float* WaterFall::getFFTBuffer() {
         if (rawFFTs == NULL) { return NULL; }
         buf_mtx.lock();
-        if (waterfallVisible) {
+        if (waterfallVisible && !wfPaused) {
             currentFFTLine--;
             fftLines++;
             currentFFTLine = ((currentFFTLine + waterfallHeight) % waterfallHeight);
             fftLines = std::min<float>(fftLines, waterfallHeight);
             return &rawFFTs[currentFFTLine * rawFFTSize];
         }
+        if (waterfallVisible) { return &rawFFTs[currentFFTLine * rawFFTSize]; } // paused: the newest line is overwritten
         return rawFFTs;
     }
 
@@ -2290,21 +2292,23 @@ namespace ImGui {
 
         if (waterfallVisible) {
             doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[currentFFTLine * rawFFTSize], latestFFT);
-            memmove(&waterfallFb[dataWidth], waterfallFb, dataWidth * (waterfallHeight - 1) * sizeof(uint32_t));
-            float pixel;
-            float dataRange = waterfallMax - waterfallMin;
-            const float* wfLine = latestFFT;
-            if (subtractRfi) {
-                rfiWfTmp.resize((size_t)dataWidth);
-                applyRfiSubtraction(latestFFT, rfiWfTmp.data(), dataWidth, rfiCurGain);
-                wfLine = rfiWfTmp.data();
+            if (!wfPaused) {
+                memmove(&waterfallFb[dataWidth], waterfallFb, dataWidth * (waterfallHeight - 1) * sizeof(uint32_t));
+                float pixel;
+                float dataRange = waterfallMax - waterfallMin;
+                const float* wfLine = latestFFT;
+                if (subtractRfi) {
+                    rfiWfTmp.resize((size_t)dataWidth);
+                    applyRfiSubtraction(latestFFT, rfiWfTmp.data(), dataWidth, rfiCurGain);
+                    wfLine = rfiWfTmp.data();
+                }
+                for (int j = 0; j < dataWidth; j++) {
+                    pixel = (std::clamp<float>(wfLine[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
+                    int id = (int)(pixel * (WATERFALL_RESOLUTION - 1));
+                    waterfallFb[j] = waterfallPallet[id];
+                }
+                waterfallUpdate = true;
             }
-            for (int j = 0; j < dataWidth; j++) {
-                pixel = (std::clamp<float>(wfLine[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
-                int id = (int)(pixel * (WATERFALL_RESOLUTION - 1));
-                waterfallFb[j] = waterfallPallet[id];
-            }
-            waterfallUpdate = true;
         }
         else {
             doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, rawFFTs, latestFFT);
