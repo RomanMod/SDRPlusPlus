@@ -542,6 +542,12 @@ namespace ImGui {
                 }
                 break;
             }
+            case 6:
+                setWaterfallTracks(!wfTracks);
+                core::configManager.acquire();
+                core::configManager.conf["waterfallTracks"] = wfTracks;
+                core::configManager.release(true);
+                break;
             case 3:
             case 5: {
                 const int k = (b.id == 3) ? 0 : 1;
@@ -669,6 +675,33 @@ namespace ImGui {
             }
         }
 
+        // "Tracks" button: in the empty strip to the left of the waterfall, so it takes no room from anything
+        if (waterfallVisible) {
+            const ImVec2 ts = txtSize("Tracks");
+            const float bwT = ts.x + (12.0f * ui);
+            const ImVec2 a(std::max<float>(fftAreaMin.x - bwT - (4.0f * ui), window->Pos.x + (2.0f * ui)), wfMin.y + (6.0f * ui));
+            const ImVec2 b(a.x + bwT, a.y + fs + (16.0f * ui));
+            dl->AddRectFilled(a, b, wfTracks ? IM_COL32(30, 115, 55, 255) : IM_COL32(40, 40, 40, 255), 4.0f * ui);
+            dl->AddRect(a, b, IM_COL32(150, 150, 150, 230), 4.0f * ui);
+            drawTxt(ImVec2(a.x + (6.0f * ui), a.y + (8.0f * ui)), IM_COL32(240, 240, 240, 255), "Tracks");
+            toolBtns.push_back({ a, b, 6 });
+        }
+
+        // Gain in use (more gain can bring up products of the receiver itself): a tag at the bottom right of the graph
+        if (core::modComManager.interfaceExists("rtl_sdr_ctl")) {
+            float g = 0.0f;
+            core::modComManager.callInterface("rtl_sdr_ctl", 5, NULL, &g);
+            if (g < 0.0f || g > 0.05f) {
+                char t[32];
+                if (g < 0.0f) { snprintf(t, sizeof(t), "AGC"); }
+                else { snprintf(t, sizeof(t), "GAIN %.1f dB", g); }
+                const ImVec2 ts = txtSize(t);
+                const ImVec2 a(fftAreaMax.x - ts.x - (10.0f * ui), fftAreaMax.y - ts.y - (8.0f * ui));
+                dl->AddRectFilled(a, ImVec2(fftAreaMax.x - (2.0f * ui), fftAreaMax.y - (4.0f * ui)), IM_COL32(150, 60, 20, 220), 3.0f * ui);
+                drawTxt(ImVec2(a.x + (4.0f * ui), a.y + (2.0f * ui)), IM_COL32(255, 255, 255, 255), t);
+            }
+        }
+
         // 1. The level line for the peak labels
         if (peakLineOn && showPeakLabels) {
             const ImU32 col = IM_COL32(255, 215, 60, 235);
@@ -692,6 +725,20 @@ namespace ImGui {
         float usedLeft = 0.0f, usedRight = -1.0f; // the label of marker 1, so that marker 2's stays clear of it
         float stripRightEdge = fftAreaMin.x;
         for (const ToolBtn& tb : toolBtns) { stripRightEdge = std::max<float>(stripRightEdge, tb.b.x); }
+        // The level at a marker is rewritten every 5 s (the highest of that time), at once when the marker is moved
+        const auto nowMk = std::chrono::steady_clock::now();
+        for (int k = 0; k < 2; k++) {
+            float v;
+            if (!markerOn[k] || !levelAt(markerFreq[k], v)) { markerLevel[k] = markerPending[k] = -1000.0f; continue; }
+            const bool moved = fabs(markerFreq[k] - markerLevelFreq[k]) > 2.0 * viewBandwidth / (double)dataWidth;
+            markerPending[k] = moved ? v : std::max<float>(markerPending[k], v);
+            if (moved || markerLevel[k] <= -999.0f || nowMk - markerLevelAt[k] >= std::chrono::seconds(5)) {
+                markerLevel[k] = (markerPending[k] > -999.0f) ? markerPending[k] : v;
+                markerPending[k] = -1000.0f;
+                markerLevelFreq[k] = markerFreq[k];
+                markerLevelAt[k] = nowMk;
+            }
+        }
         for (int k = 0; k < 2; k++) {
             if (!markerOn[k]) { continue; }
             const bool off = markerFreq[k] < lowerFreq || markerFreq[k] > upperFreq;
@@ -707,7 +754,7 @@ namespace ImGui {
             }
             char t1[96];
             float lv;
-            if (!off && levelAt(markerFreq[k], lv)) { snprintf(t1, sizeof(t1), "M%d %s  %.0f dB", k + 1, fmtFreqTool(markerFreq[k]).c_str(), lv); }
+            if (!off && (lv = markerLevel[k]) > -999.0f) { snprintf(t1, sizeof(t1), "M%d %s  %.0f dB", k + 1, fmtFreqTool(markerFreq[k]).c_str(), lv); }
             else { snprintf(t1, sizeof(t1), "M%d %s%s", k + 1, fmtFreqTool(markerFreq[k]).c_str(), off ? ((markerFreq[k] < lowerFreq) ? " <" : " >") : ""); }
             const float bw = txtSize(t1).x + (8.0f * ui);
             const float minX = stripRightEdge + (4.0f * ui);
@@ -726,7 +773,7 @@ namespace ImGui {
             char t[96];
             const double df = markerFreq[1] - markerFreq[0];
             float l0, l1;
-            if (levelAt(markerFreq[0], l0) && levelAt(markerFreq[1], l1)) { snprintf(t, sizeof(t), "M2 - M1:  %s   %+.1f dB", fmtFreqTool(df).c_str(), l1 - l0); }
+            if ((l0 = markerLevel[0]) > -999.0f && (l1 = markerLevel[1]) > -999.0f) { snprintf(t, sizeof(t), "M2 - M1:  %s   %+.1f dB", fmtFreqTool(df).c_str(), l1 - l0); }
             else { snprintf(t, sizeof(t), "M2 - M1:  %s", fmtFreqTool(df).c_str()); }
             const ImVec2 ts = txtSize(t);
             const float cx = (fftAreaMin.x + fftAreaMax.x) / 2.0f;
@@ -1003,7 +1050,7 @@ namespace ImGui {
                                         [&](const LabelSlot& sl) { return nowLbl - sl.seen > std::chrono::milliseconds(1000) || sl.freq < lowerFreq || sl.freq > upperFreq; }),
                          labelSlots.end());
         for (LabelSlot& sl : labelSlots) {
-            if (nowLbl - sl.textAt < std::chrono::milliseconds(1000)) { continue; }
+            if (nowLbl - sl.textAt < std::chrono::milliseconds(5000)) { continue; }
             if (sl.pending > -999.0f) { sl.level = sl.pending; }
             sl.pending = -1000.0f;
             sl.textFreq = sl.freq;
@@ -1018,6 +1065,7 @@ namespace ImGui {
         int count = 0;
         float toolsRight = -1.0f, toolsBottom = -1.0f; // the Tools buttons at the top left must stay free
         for (const ToolBtn& b : toolBtns) {
+            if (b.id == 6) { continue; } // the button beside the waterfall
             toolsRight = std::max<float>(toolsRight, b.b.x);
             toolsBottom = std::max<float>(toolsBottom, b.b.y);
         }
@@ -1404,6 +1452,47 @@ namespace ImGui {
             useScreenRec = screen;
             rfiVersion++;
         }
+    }
+
+    void WaterFall::setWaterfallAveraging(int lines) {
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        wfAveraging = std::clamp<int>(lines, 1, 32);
+        wfAvgLine.clear();
+        if (waterfallFb != NULL) { updateWaterfallFb(); }
+    }
+
+    void WaterFall::setWaterfallTracks(bool on) {
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        wfTracks = on;
+        wfTrackAcc.clear();
+        if (waterfallFb != NULL) { updateWaterfallFb(); }
+    }
+
+    // One waterfall line, older lines first. 1) the local noise (median of the neighbourhood) is taken away, so only what sticks out
+    // is left; 2) that is averaged over the last lines, which keeps steady carriers and fades single noise dots; 3) what is left is
+    // stretched over the colours from Min to Max, weak values lifted.
+    const float* WaterFall::enhanceTracks(const float* line, int n) {
+        if (n < 8) { return line; }
+        if ((int)wfTrackAcc.size() != n) { wfTrackAcc.assign((size_t)n, 0.0f); }
+        wfTrackOut.resize((size_t)n);
+        const int stride = 4, half = 32;
+        std::vector<float> w;
+        w.reserve((size_t)(2 * half + 1));
+        float base = 0.0f;
+        const float range = waterfallMax - waterfallMin;
+        for (int i = 0; i < n; i++) {
+            if ((i % stride) == 0) {
+                const int c = std::min<int>(i + (stride / 2), n - 1);
+                w.assign(line + std::max<int>(0, c - half), line + std::min<int>(n, c + half + 1));
+                std::nth_element(w.begin(), w.begin() + (long)(w.size() / 2), w.end());
+                base = w[w.size() / 2];
+            }
+            const float above = std::clamp<float>(line[i] - base, -10.0f, 30.0f);
+            wfTrackAcc[(size_t)i] += (above - wfTrackAcc[(size_t)i]) / 6.0f;
+            const float v = std::clamp<float>((wfTrackAcc[(size_t)i] - 2.5f) / 12.0f, 0.0f, 1.0f);
+            wfTrackOut[(size_t)i] = waterfallMin + (powf(v, 0.6f) * range);
+        }
+        return wfTrackOut.data();
     }
 
     void WaterFall::setScreenMargin(float marginDb) {
@@ -1850,6 +1939,7 @@ namespace ImGui {
             }
         }
         else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+#ifndef __ANDROID__ // a finger does not "hover": the name would stay on the graph after every tap
             // Check if a VFO is hovered. If yes, show tooltip
             for (auto const& [name, _vfo] : vfos) {
                 if (ImGui::IsMouseHoveringRect(_vfo->rectMin, _vfo->rectMax) || ImGui::IsMouseHoveringRect(_vfo->wfRectMin, _vfo->wfRectMax)) {
@@ -1881,6 +1971,7 @@ namespace ImGui {
                     break;
                 }
             }
+#endif
         }
 
         // Handle Page Up to cycle through VFOs
@@ -1989,13 +2080,23 @@ namespace ImGui {
         float dataRange = waterfallMax - waterfallMin;
         int count = std::min<float>(waterfallHeight, fftLines);
         if (rawFFTs != NULL && fftLines >= 0) {
-            for (int i = 0; i < count; i++) {
+            wfAvgLine.clear();
+            wfTrackAcc.clear();
+            for (int i = count - 1; i >= 0; i--) { // oldest first, for the running average
                 doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[((i + currentFFTLine) % waterfallHeight) * rawFFTSize], tempData);
                 const float* wfSrc = tempData;
                 if (subRfi) {
                     applyRfiSubtraction(tempData, rfiTmp.data(), dataWidth, rfiCurGain);
                     wfSrc = rfiTmp.data();
                 }
+                if (wfAveraging > 1) {
+                    if ((int)wfAvgLine.size() != dataWidth) { wfAvgLine.assign(wfSrc, wfSrc + dataWidth); }
+                    else {
+                        for (int j = 0; j < dataWidth; j++) { wfAvgLine[(size_t)j] += (wfSrc[j] - wfAvgLine[(size_t)j]) / (float)wfAveraging; }
+                    }
+                    wfSrc = wfAvgLine.data();
+                }
+                if (wfTracks) { wfSrc = enhanceTracks(wfSrc, dataWidth); }
                 for (int j = 0; j < dataWidth; j++) {
                     pixel = (std::clamp<float>(wfSrc[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
                     waterfallFb[(i * dataWidth) + j] = waterfallPallet[(int)(pixel * (WATERFALL_RESOLUTION - 1))];
@@ -2302,6 +2403,14 @@ namespace ImGui {
                     applyRfiSubtraction(latestFFT, rfiWfTmp.data(), dataWidth, rfiCurGain);
                     wfLine = rfiWfTmp.data();
                 }
+                if (wfAveraging > 1) {
+                    if ((int)wfAvgLine.size() != dataWidth) { wfAvgLine.assign(wfLine, wfLine + dataWidth); }
+                    else {
+                        for (int j = 0; j < dataWidth; j++) { wfAvgLine[(size_t)j] += (wfLine[j] - wfAvgLine[(size_t)j]) / (float)wfAveraging; }
+                    }
+                    wfLine = wfAvgLine.data();
+                }
+                if (wfTracks) { wfLine = enhanceTracks(wfLine, dataWidth); }
                 for (int j = 0; j < dataWidth; j++) {
                     pixel = (std::clamp<float>(wfLine[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
                     int id = (int)(pixel * (WATERFALL_RESOLUTION - 1));

@@ -334,7 +334,17 @@ void MainWindow::drawSidePanel() {
     const ImVec4 on(0.15f, 0.5f, 0.2f, 1.0f);
     const float full = ImGui::GetContentRegionAvail().x;
     // folded away, the whole strip is the button that brings it back
-    if (ImGui::Button(sidePanelOpen ? "Hide >>##sdrpp_side" : "<<##sdrpp_side", ImVec2(full, sidePanelOpen ? (24.0f * ui) : ImGui::GetContentRegionAvail().y))) {
+    float hideW = full;
+    if (sidePanelOpen && toolsAvailable) {
+        // the 3/4 zoom shares the top row, which saves a row for the sliders
+        hideW = (full - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
+        const bool fit = fitOn;
+        if (fit) { pushOnColors(on); }
+        if (ImGui::Button("3/4##sdrpp_q_fit", ImVec2(hideW, 22.0f * ui))) { fitRequest = true; }
+        if (fit) { ImGui::PopStyleColor(3); }
+        ImGui::SameLine();
+    }
+    if (ImGui::Button(sidePanelOpen ? ">>##sdrpp_side" : "<<##sdrpp_side", ImVec2(hideW, sidePanelOpen ? (22.0f * ui) : ImGui::GetContentRegionAvail().y))) {
         sidePanelOpen = !sidePanelOpen;
         core::configManager.acquire();
         core::configManager.conf["sidePanelOpen"] = sidePanelOpen;
@@ -343,7 +353,7 @@ void MainWindow::drawSidePanel() {
     if (!sidePanelOpen) { return; }
 
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const ImVec2 bs((full - gap) / 2.0f, 24.0f * ui);
+    const ImVec2 bs((full - gap) / 2.0f, 22.0f * ui);
     auto toggleBtn = [&](const char* label, bool active) {
         if (active) { pushOnColors(on); }
         const bool hit = ImGui::Button(label, bs);
@@ -416,25 +426,29 @@ void MainWindow::drawSidePanel() {
         groupEnd(first);
     }
 
-    // ---- the useful window, and the automatic shift: its speed (a list), back / forward
-    if (toolsAvailable) {
-        if (toggleBtn("3/4##sdrpp_q_fit", fitOn)) { fitRequest = true; }
-        if (shiftAvailable) { ImGui::SameLine(); }
-    }
+    // ---- the automatic shift in one row: back, its speed (a list), forward
     if (shiftAvailable) {
         static const char* shortSpeed[shiftSpeedCount] = { ".5k", "1k", "2k", "5k", "10k", "25k", "50k", ".1M", ".25M", ".5M", "1M" };
+        const ImVec2 ts((full - (2.0f * gap)) / 3.0f, bs.y);
+        if (shiftDir < 0) { pushOnColors(on); }
+        const bool backNow = shiftDir < 0;
+        if (ImGui::Button("<<##sdrpp_q_back", ts)) { shiftDir = backNow ? 0 : -1; shiftChanged = true; }
+        if (backNow) { ImGui::PopStyleColor(3); }
+        ImGui::SameLine();
         char lab[32];
         snprintf(lab, sizeof(lab), "%s##sdrpp_q_spd", shortSpeed[std::clamp<int>(shiftSpeedId, 0, shiftSpeedCount - 1)]);
-        if (ImGui::Button(lab, bs)) { ImGui::OpenPopup("##sdrpp_side_speed"); }
+        if (ImGui::Button(lab, ts)) { ImGui::OpenPopup("##sdrpp_side_speed"); }
         if (ImGui::BeginPopup("##sdrpp_side_speed")) {
             for (int i = 0; i < shiftSpeedCount; i++) {
                 if (ImGui::Selectable(shiftSpeedLabel(i), shiftSpeedId == i)) { shiftSpeedId = i; shiftChanged = true; }
             }
             ImGui::EndPopup();
         }
-        if (toggleBtn("<<##sdrpp_q_back", shiftDir < 0)) { shiftDir = (shiftDir < 0) ? 0 : -1; shiftChanged = true; }
         ImGui::SameLine();
-        if (toggleBtn(">>##sdrpp_q_fwd", shiftDir > 0)) { shiftDir = (shiftDir > 0) ? 0 : 1; shiftChanged = true; }
+        const bool fwdNow = shiftDir > 0;
+        if (fwdNow) { pushOnColors(on); }
+        if (ImGui::Button(">>##sdrpp_q_fwd", ts)) { shiftDir = fwdNow ? 0 : 1; shiftChanged = true; }
+        if (fwdNow) { ImGui::PopStyleColor(3); }
     }
 
     // ---- waterfall speed
@@ -455,11 +469,10 @@ void MainWindow::drawSidePanel() {
 
     // ---- the three sliders
     const float colW = third;
-    const ImVec2 pm(colW, 22.0f * ui);
+    const ImVec2 pm(colW, 20.0f * ui);
     const float left = ImGui::GetCursorPosX();
     const float top = ImGui::GetCursorPosY();
-    const float sliderH = std::max<float>(45.0f * ui, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeight() - (2.0f * pm.y) - (4.0f * ImGui::GetStyle().ItemSpacing.y) - (6.0f * ui));
-    const ImVec2 wfSliderSize(20.0f * ui, sliderH);
+    const float sliderW = 20.0f * ui;
     // column n: title, +, (the slider is drawn by the caller), -
     auto column = [&](int n, const char* title, float* value, float vMin, float vMax, const char* id, int& step) {
         step = 0;
@@ -469,8 +482,10 @@ void MainWindow::drawSidePanel() {
         ImGui::PushID(title);
         ImGui::SetCursorPosX(x);
         if (ImGui::Button("+", pm)) { step = 1; }
-        ImGui::SetCursorPosX(x + ((colW - wfSliderSize.x) / 2.0f));
-        const bool changed = ImGui::VSliderFloat(id, wfSliderSize, value, vMin, vMax, "");
+        // measured here: everything that is left after keeping room for the "-" button below
+        const float sliderH = std::max<float>(20.0f * ui, ImGui::GetContentRegionAvail().y - pm.y - (2.0f * ImGui::GetStyle().ItemSpacing.y) - (2.0f * ui));
+        ImGui::SetCursorPosX(x + ((colW - sliderW) / 2.0f));
+        const bool changed = ImGui::VSliderFloat(id, ImVec2(sliderW, sliderH), value, vMin, vMax, "");
         ImGui::SetCursorPosX(x);
         if (ImGui::Button("-", pm)) { step = -1; }
         ImGui::PopID();
@@ -515,7 +530,58 @@ void MainWindow::drawSidePanel() {
     }
 }
 
+// [FEATURE] What is on the screen is remembered, also when Android throws the app out of memory while another one is in front:
+// zoom and position of the view, the markers, the Tools panel and "Peak". Written only when something changed.
+static void rememberScreenState() {
+    static bool restored = false;
+    static std::string lastSaved;
+    static double lastCheck = 0.0;
+    const double wfBw = gui::waterfall.getBandwidth();
+    if (!restored) {
+        if (wfBw <= 2000.0) { return; }
+        restored = true;
+        core::configManager.acquire();
+        if (core::configManager.conf.contains("screenState")) {
+            auto st = core::configManager.conf["screenState"];
+            gui::waterfall.toolsOpen = st.value("toolsOpen", false);
+            gui::waterfall.markerOn[0] = st.value("m1On", false);
+            gui::waterfall.markerOn[1] = st.value("m2On", false);
+            gui::waterfall.markerFreq[0] = st.value("m1", 0.0);
+            gui::waterfall.markerFreq[1] = st.value("m2", 0.0);
+            if (st.value("peak", false)) { gui::waterfall.setMaxHold(true); }
+            const double vbw = st.value("viewBw", 0.0);
+            if (vbw >= 1000.0 && vbw <= wfBw) {
+                gui::waterfall.setViewBandwidth(vbw);
+                gui::waterfall.setViewOffset(st.value("viewOffset", 0.0));
+                gui::mainWindow.setViewBandwidthSlider((float)sqrt(std::clamp<double>((vbw - 1000.0) / (wfBw - 1000.0), 0.0, 1.0)));
+            }
+        }
+        core::configManager.release();
+        return;
+    }
+    const double now = ImGui::GetTime();
+    if (now - lastCheck < 1.0) { return; }
+    lastCheck = now;
+    char b[400];
+    snprintf(b, sizeof(b), "%d %d %d %.1f %.1f %d %.1f %.1f", gui::waterfall.toolsOpen, gui::waterfall.markerOn[0], gui::waterfall.markerOn[1], gui::waterfall.markerFreq[0],
+             gui::waterfall.markerFreq[1], gui::waterfall.getMaxHold(), gui::waterfall.getViewBandwidth(), gui::waterfall.getViewOffset());
+    if (lastSaved == b) { return; }
+    lastSaved = b;
+    core::configManager.acquire();
+    auto& st = core::configManager.conf["screenState"];
+    st["toolsOpen"] = gui::waterfall.toolsOpen;
+    st["m1On"] = gui::waterfall.markerOn[0];
+    st["m2On"] = gui::waterfall.markerOn[1];
+    st["m1"] = gui::waterfall.markerFreq[0];
+    st["m2"] = gui::waterfall.markerFreq[1];
+    st["peak"] = gui::waterfall.getMaxHold();
+    st["viewBw"] = gui::waterfall.getViewBandwidth();
+    st["viewOffset"] = gui::waterfall.getViewOffset();
+    core::configManager.release(true);
+}
+
 void MainWindow::draw() {
+    rememberScreenState();
     updateAutoRange();
     onFrameStart.emit(true);
 

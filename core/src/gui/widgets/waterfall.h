@@ -249,6 +249,15 @@ namespace ImGui {
         // [FEATURE] Pause: the waterfall stops scrolling, the graph stays live
         bool wfPaused = false;
 
+        // [FEATURE] Averaging of the waterfall lines: 1 = off. The noise gets calmer and weak steady signals show as clear tracks.
+        int wfAveraging = 1;
+        void setWaterfallAveraging(int lines);
+
+        // [FEATURE] "Tracks": the waterfall PICTURE is processed so that steady carriers stand out. Only what is drawn changes, not the
+        // reception, the graph or any measurement.
+        bool wfTracks = false;
+        void setWaterfallTracks(bool on);
+
         // [FEATURE] Spectrum normalization (flattens the noise floor of the displayed FFT)
         bool normalizeSpectrum = false;
         bool normalizeRefFollowsScale = true; // true: baseline = fftMin + 20% of the scale, false: use normalizeRefDb
@@ -510,6 +519,14 @@ namespace ImGui {
         double scrStep = 0.0;
         float scrGain = -1.0f;
         float scrMargin = 5.0f;
+        std::vector<float> wfAvgLine;
+        std::vector<float> wfTrackAcc; // what stood above the local noise, averaged over the last lines
+        std::vector<float> wfTrackOut;
+        const float* enhanceTracks(const float* line, int n);
+        float markerLevel[2] = { -1000.0f, -1000.0f }; // the level written at a marker (rewritten every 5 s)
+        float markerPending[2] = { -1000.0f, -1000.0f };
+        double markerLevelFreq[2] = { 0.0, 0.0 };
+        std::chrono::steady_clock::time_point markerLevelAt[2];
         bool useSweepRec = true;
         bool useScreenRec = true;
         std::vector<float> rfiTrace;

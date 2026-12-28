@@ -31,6 +31,7 @@ namespace displaymenu {
     bool fftHold = false;
     int fftHoldSpeed = 60;
     bool fftSmoothing = false;
+    int wfAveraging = 1;
     int fftSmoothingSpeed = 100;
     bool snrSmoothing = false;
     int snrSmoothingSpeed = 20;
@@ -132,6 +133,9 @@ namespace displaymenu {
         fftSmoothing = core::configManager.conf["fftSmoothing"];
         fftSmoothingSpeed = core::configManager.conf["fftSmoothingSpeed"];
         gui::waterfall.setFFTSmoothing(fftSmoothing);
+        if (core::configManager.conf.contains("waterfallAveraging")) { wfAveraging = std::clamp<int>((int)core::configManager.conf["waterfallAveraging"], 1, 32); }
+        gui::waterfall.setWaterfallAveraging(wfAveraging);
+        if (core::configManager.conf.contains("waterfallTracks")) { gui::waterfall.setWaterfallTracks(core::configManager.conf["waterfallTracks"]); }
         snrSmoothing = core::configManager.conf["snrSmoothing"];
         snrSmoothingSpeed = core::configManager.conf["snrSmoothingSpeed"];
         gui::waterfall.setSNRSmoothing(snrSmoothing);
@@ -210,6 +214,15 @@ namespace displaymenu {
             updateFFTSpeeds();
             core::configManager.acquire();
             core::configManager.conf["fftHoldSpeed"] = fftHoldSpeed;
+            core::configManager.release(true);
+        }
+
+        ImGui::LeftLabel("Waterfall averaging");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::SliderInt("##_sdrpp_wf_avg", &wfAveraging, 1, 32)) {
+            gui::waterfall.setWaterfallAveraging(wfAveraging);
+            core::configManager.acquire();
+            core::configManager.conf["waterfallAveraging"] = wfAveraging;
             core::configManager.release(true);
         }
 
