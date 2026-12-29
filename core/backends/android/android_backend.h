@@ -19,6 +19,14 @@ namespace backend {
 
     // [FEATURE] System clipboard and the share sheet, done with JNI only (no Java/Kotlin changes). All return false on failure.
     bool setClipboardText(const char* text);
+
+    // [FEATURE] true while two fingers are on the screen: their distance and the point between them, in pixels
+    bool getPinch(float& dist, float& midX, float& midY);
+
+    // [FEATURE] Microphones for the "Phone Mic" source (the Java side is in MainActivity.kt)
+    std::string listAudioInputs();   // one "id<tab>type<tab>name" line per input
+    bool ensureMicPermission();      // false = not granted yet; the dialog has been asked for
+    void setBluetoothSco(bool on);   // the voice link of a Bluetooth headset
     bool getClipboardText(std::string& out);
     bool shareText(const std::string& title, const std::string& text);
 }

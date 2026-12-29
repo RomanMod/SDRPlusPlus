@@ -7,6 +7,9 @@
 #include <utils/flog.h>
 #include <gui/gui.h>
 #include <core.h>
+#ifdef __ANDROID__
+#include <android_backend.h>
+#endif
 #include <gui/style.h>
 #include <cmath>
 #include <cstdio>
@@ -673,18 +676,6 @@ namespace ImGui {
                 const float x = fftAreaMin.x + (float)(((l.freq - lowerFreq) / viewBandwidth) * (double)fftW);
                 dl->AddTriangleFilled(ImVec2(x - (4.0f * ui), fftAreaMax.y - 1.0f), ImVec2(x + (4.0f * ui), fftAreaMax.y - 1.0f), ImVec2(x, fftAreaMax.y - (8.0f * ui)), IM_COL32(255, 90, 90, 230));
             }
-        }
-
-        // "Tracks" button: in the empty strip to the left of the waterfall, so it takes no room from anything
-        if (waterfallVisible) {
-            const ImVec2 ts = txtSize("Tracks");
-            const float bwT = ts.x + (12.0f * ui);
-            const ImVec2 a(std::max<float>(fftAreaMin.x - bwT - (4.0f * ui), window->Pos.x + (2.0f * ui)), wfMin.y + (6.0f * ui));
-            const ImVec2 b(a.x + bwT, a.y + fs + (16.0f * ui));
-            dl->AddRectFilled(a, b, wfTracks ? IM_COL32(30, 115, 55, 255) : IM_COL32(40, 40, 40, 255), 4.0f * ui);
-            dl->AddRect(a, b, IM_COL32(150, 150, 150, 230), 4.0f * ui);
-            drawTxt(ImVec2(a.x + (6.0f * ui), a.y + (8.0f * ui)), IM_COL32(240, 240, 240, 255), "Tracks");
-            toolBtns.push_back({ a, b, 6 });
         }
 
         // Gain in use (more gain can bring up products of the receiver itself): a tag at the bottom right of the graph
@@ -1495,6 +1486,25 @@ namespace ImGui {
         return wfTrackOut.data();
     }
 
+    // "Tracks": over the top left corner of the waterfall, see-through like "Tools" on the graph
+    void WaterFall::drawWaterfallButtons() {
+        if (!waterfallVisible) { return; }
+        ImDrawList* dl = window->DrawList;
+        const float ui = style::uiScale;
+        ImFont* font = ImGui::GetFont();
+        const float fs = ImGui::GetFontSize() * 0.8f;
+        const ImVec2 ts = font->CalcTextSizeA(fs, 10000.0f, 0.0f, "Tracks");
+        const ImVec2 a(wfMin.x + (4.0f * ui), wfMin.y + (4.0f * ui));
+        const ImVec2 b(a.x + ts.x + (16.0f * ui), a.y + fs + (10.0f * ui));
+        const ImVec2 mp = ImGui::GetMousePos();
+        const bool hov = mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y;
+        const ImU32 fill = wfTracks ? IM_COL32(30, 115, 55, 215) : (hov ? IM_COL32(80, 80, 80, 215) : IM_COL32(40, 40, 40, 190));
+        dl->AddRectFilled(a, b, fill, 4.0f * ui);
+        dl->AddRect(a, b, IM_COL32(130, 130, 130, 220), 4.0f * ui);
+        dl->AddText(font, fs, ImVec2(a.x + (8.0f * ui), a.y + (5.0f * ui)), IM_COL32(240, 240, 240, 255), "Tracks");
+        toolBtns.push_back({ a, b, 6 }); // clicks are handled with the other tool buttons
+    }
+
     void WaterFall::setScreenMargin(float marginDb) {
         std::lock_guard<std::mutex> lck(rfiMtx);
         if (marginDb != scrMargin) {
@@ -1708,6 +1718,37 @@ namespace ImGui {
     }
 
     void WaterFall::processInputs() {
+#ifdef __ANDROID__
+        // [FEATURE] Pinch on the waterfall: fingers apart = zoom in, together = zoom out, around the point between them
+        {
+            float dist, midX, midY;
+            const bool two = backend::getPinch(dist, midX, midY);
+            if (!two) {
+                pinching = false;
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) { pinchHold = false; }
+            }
+            else if (!pinching && dist > 40.0f && midX >= wfMin.x && midX <= wfMax.x && midY >= wfMin.y && midY <= wfMax.y) {
+                pinching = true;
+                pinchHold = true;
+                pinchStartDist = dist;
+                pinchStartBw = viewBandwidth;
+            }
+            if (pinching && dist > 1.0f && dataWidth > 0 && wholeBandwidth > 1000.0) {
+                const double frac = std::clamp<double>((double)(midX - fftAreaMin.x) / (double)dataWidth, 0.0, 1.0);
+                const double held = lowerFreq + (frac * viewBandwidth); // the frequency between the fingers stays there
+                const double newBw = std::clamp<double>(pinchStartBw * (double)(pinchStartDist / dist), 1000.0, wholeBandwidth);
+                if (fabs(newBw - viewBandwidth) > viewBandwidth * 0.005) {
+                    setViewBandwidth(newBw);
+                    setViewOffset((held - (frac * viewBandwidth) + (viewBandwidth / 2.0)) - centerFreq);
+                    gui::mainWindow.setViewBandwidthSlider((float)sqrt(std::clamp<double>((viewBandwidth - 1000.0) / (wholeBandwidth - 1000.0), 0.0, 1.0)));
+                }
+            }
+            if (pinchHold) {
+                wfSwipe = false; // neither a swipe nor a tap
+                return;
+            }
+        }
+#endif
         // Pre calculate useful values
         WaterfallVFO* selVfo = NULL;
         if (selectedVFO != "") {
@@ -1926,8 +1967,43 @@ namespace ImGui {
             return;
         }
 
+        // [FEATURE] A finger moved over the waterfall slides the zoomed view left and right inside the received band, like dragging a
+        // picture. The receiver (local oscillator) and the VFO are not touched. A tap still moves the VFO to the point, when there is one.
+        if (wfSwipe && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            wfSwipe = false;
+            const int tapX = (int)(mouseDownPos.x - fftAreaMin.x);
+            if (!wfSwipeMoved && selVfo != NULL && tapX >= 0 && tapX < dataWidth) {
+                double off = ((((double)tapX / ((double)dataWidth / 2.0)) - 1.0) * (viewBandwidth / 2.0)) + viewOffset + centerFreq;
+                off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - centerFreq;
+                selVfo->setOffset(off);
+            }
+        }
+        if (!wfSwipe && mouseInWaterfall && (mouseClicked || mouseHeld) && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            wfSwipe = true;
+            wfSwipeMoved = false;
+            wfSwipeStart = viewOffset;
+            mouseDownPos = dragOrigin;
+        }
+        if (wfSwipe) {
+            if (fabsf(drag.x) > 8.0f * style::uiScale) { wfSwipeMoved = true; }
+            if (wfSwipeMoved && dataWidth > 0) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                const double edge = std::max<double>(0.0, (wholeBandwidth - viewBandwidth) / 2.0); // the ends of the received band
+                const double wanted = std::clamp<double>(wfSwipeStart - ((double)drag.x * (viewBandwidth / (double)dataWidth)), -edge, edge);
+                if (wanted != viewOffset) {
+                    viewOffset = wanted;
+                    lowerFreq = (centerFreq + viewOffset) - (viewBandwidth / 2.0);
+                    upperFreq = (centerFreq + viewOffset) + (viewBandwidth / 2.0);
+                    refreshLatestFFT();
+                    updateAllVFOs();
+                    if (_fullUpdate) { updateWaterfallFb(); };
+                }
+            }
+            return;
+        }
+
         // Finally, if nothing else was selected, just move the VFO
-        if ((VFOMoveSingleClick ? ImGui::IsMouseClicked(ImGuiMouseButton_Left) : ImGui::IsMouseDown(ImGuiMouseButton_Left)) && (mouseInFFT | mouseInWaterfall) && (mouseMoved || hoveredVFOName == "")) {
+        if ((VFOMoveSingleClick ? ImGui::IsMouseClicked(ImGuiMouseButton_Left) : ImGui::IsMouseDown(ImGuiMouseButton_Left)) && mouseInFFT && (mouseMoved || hoveredVFOName == "")) {
             if (selVfo != NULL) {
                 int refCenter = mousePos.x - fftAreaMin.x;
                 if (refCenter >= 0 && refCenter < dataWidth) {
@@ -2359,6 +2435,7 @@ namespace ImGui {
         if (bandplan != NULL && bandplanVisible) {
             drawBandPlan();
         }
+        drawWaterfallButtons(); // last, so that the picture does not cover them
 
         if (!waterfallVisible) {
             buf_mtx.unlock();

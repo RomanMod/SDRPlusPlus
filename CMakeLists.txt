@@ -39,6 +39,7 @@ option(OPT_BUILD_SPYSERVER_SOURCE "Build SpyServer Source Module (no dependencie
 option(OPT_BUILD_USRP_SOURCE "Build USRP Source Module (libuhd)" OFF)
 
 # Sinks
+option(OPT_BUILD_ANDROID_MIC_SOURCE "Build Phone Microphone Source Module (only for android)" OFF)
 option(OPT_BUILD_ANDROID_AUDIO_SINK "Build Android Audio Sink Module (Dependencies: AAudio, only for android)" OFF)
 option(OPT_BUILD_AUDIO_SINK "Build Audio Sink Module (Dependencies: rtaudio)" ON)
 option(OPT_BUILD_NETWORK_SINK "Build Audio Sink Module (no dependencies required)" ON)
@@ -243,6 +244,10 @@ endif (OPT_BUILD_USRP_SOURCE)
 
 
 # Sink modules
+if (OPT_BUILD_ANDROID_MIC_SOURCE)
+add_subdirectory("source_modules/android_mic_source")
+endif (OPT_BUILD_ANDROID_MIC_SOURCE)
+
 if (OPT_BUILD_ANDROID_AUDIO_SINK)
 add_subdirectory("sink_modules/android_audio_sink")
 endif (OPT_BUILD_ANDROID_AUDIO_SINK)

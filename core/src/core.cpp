@@ -189,6 +189,10 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["LimeSDR Source"]["enabled"] = true;
     defConfig["moduleInstances"]["Network Source"]["module"] = "network_source";
     defConfig["moduleInstances"]["Network Source"]["enabled"] = true;
+#ifdef __ANDROID__
+    defConfig["moduleInstances"]["Phone Mic Source"]["module"] = "android_mic_source";
+    defConfig["moduleInstances"]["Phone Mic Source"]["enabled"] = true;
+#endif
     defConfig["moduleInstances"]["PerseusSDR Source"]["module"] = "perseus_source";
     defConfig["moduleInstances"]["PerseusSDR Source"]["enabled"] = true;
     defConfig["moduleInstances"]["PlutoSDR Source"]["module"] = "plutosdr_source";
@@ -302,6 +306,8 @@ int sdrpp_main(int argc, char* argv[]) {
     int modCount = 0;
     core::configManager.conf["modules"] = json::array();
 
+    core::configManager.conf["modules"][modCount++] = "android_mic_source.so"; // [FEATURE]
+    core::configManager.conf["modules"][modCount++] = "network_source.so";     // [FEATURE]
     core::configManager.conf["modules"][modCount++] = "airspy_source.so";
     core::configManager.conf["modules"][modCount++] = "airspyhf_source.so";
     core::configManager.conf["modules"][modCount++] = "hackrf_source.so";
@@ -360,6 +366,14 @@ int sdrpp_main(int argc, char* argv[]) {
         newMod["enabled"] = true;
         core::configManager.conf["moduleInstances"][_name] = newMod;
     }
+
+#ifdef __ANDROID__
+    // [FEATURE] A config saved before the phone microphone existed gets its instance added
+    if (!core::configManager.conf["moduleInstances"].contains("Phone Mic Source")) {
+        core::configManager.conf["moduleInstances"]["Phone Mic Source"]["module"] = "android_mic_source";
+        core::configManager.conf["moduleInstances"]["Phone Mic Source"]["enabled"] = true;
+    }
+#endif
 
     // Load UI scaling
     style::uiScale = core::configManager.conf["uiScale"];

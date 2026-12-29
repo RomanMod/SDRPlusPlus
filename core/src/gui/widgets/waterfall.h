@@ -249,6 +249,7 @@ namespace ImGui {
         // [FEATURE] Pause: the waterfall stops scrolling, the graph stays live
         bool wfPaused = false;
 
+
         // [FEATURE] Averaging of the waterfall lines: 1 = off. The noise gets calmer and weak steady signals show as clear tracks.
         int wfAveraging = 1;
         void setWaterfallAveraging(int lines);
@@ -519,10 +520,18 @@ namespace ImGui {
         double scrStep = 0.0;
         float scrGain = -1.0f;
         float scrMargin = 5.0f;
+        bool wfSwipe = false;      // a finger is down on the waterfall
+        bool pinching = false;     // two fingers zoom the view
+        bool pinchHold = false;    // after a pinch nothing else happens until every finger is up
+        float pinchStartDist = 1.0f;
+        double pinchStartBw = 0.0;
+        bool wfSwipeMoved = false; // ... and has moved far enough to be a swipe, not a tap
+        double wfSwipeStart = 0.0; // view offset when it came down
         std::vector<float> wfAvgLine;
         std::vector<float> wfTrackAcc; // what stood above the local noise, averaged over the last lines
         std::vector<float> wfTrackOut;
         const float* enhanceTracks(const float* line, int n);
+        void drawWaterfallButtons();
         float markerLevel[2] = { -1000.0f, -1000.0f }; // the level written at a marker (rewritten every 5 s)
         float markerPending[2] = { -1000.0f, -1000.0f };
         double markerLevelFreq[2] = { 0.0, 0.0 };

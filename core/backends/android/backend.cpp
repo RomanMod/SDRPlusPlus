@@ -15,6 +15,7 @@
 #include <gui/style.h>
 #include <gui/menus/theme.h>
 #include <filesystem>
+#include <math.h> // sqrtf for the pinch
 
 // Credit to the ImGui android OpenGL3 example for a lot of this code!
 
@@ -73,7 +74,33 @@ namespace backend {
         }
     }
 
+    // [FEATURE] Two fingers (ImGui only knows one): distance and midpoint, for pinch zooming
+    static bool pinchDown = false;
+    static float pinchDist = 0.0f, pinchMidX = 0.0f, pinchMidY = 0.0f;
+
+    bool getPinch(float& dist, float& midX, float& midY) {
+        dist = pinchDist;
+        midX = pinchMidX;
+        midY = pinchMidY;
+        return pinchDown;
+    }
+
     int32_t handleInputEvent(struct android_app* app, AInputEvent* inputEvent) {
+        if (AInputEvent_getType(inputEvent) == AINPUT_EVENT_TYPE_MOTION) {
+            const int32_t action = AMotionEvent_getAction(inputEvent) & AMOTION_EVENT_ACTION_MASK;
+            const size_t fingers = AMotionEvent_getPointerCount(inputEvent);
+            if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL || (action == AMOTION_EVENT_ACTION_POINTER_UP && fingers <= 2)) {
+                pinchDown = false;
+            }
+            else if (fingers >= 2) {
+                const float x0 = AMotionEvent_getX(inputEvent, 0), y0 = AMotionEvent_getY(inputEvent, 0);
+                const float x1 = AMotionEvent_getX(inputEvent, 1), y1 = AMotionEvent_getY(inputEvent, 1);
+                pinchDist = sqrtf(((x1 - x0) * (x1 - x0)) + ((y1 - y0) * (y1 - y0)));
+                pinchMidX = (x0 + x1) / 2.0f;
+                pinchMidY = (y0 + y1) / 2.0f;
+                pinchDown = true;
+            }
+        }
         return ImGui_ImplAndroid_HandleInputEvent(inputEvent);
     }
 
@@ -443,6 +470,44 @@ namespace backend {
             if (!jniOk(env)) { return NULL; }
             return cm;
         }
+    }
+
+    // [FEATURE] ---- microphones: calls into MainActivity ----
+    std::string listAudioInputs() {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return ""; }
+        jobject activity = app->activity->clazz;
+        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "listAudioInputs", "()Ljava/lang/String;");
+        if (!jniOk(env) || m == NULL) { return ""; }
+        jstring s = (jstring)env->CallObjectMethod(activity, m);
+        if (!jniOk(env) || s == NULL) { return ""; }
+        const char* c = env->GetStringUTFChars(s, NULL);
+        std::string r = (c != NULL) ? c : "";
+        if (c != NULL) { env->ReleaseStringUTFChars(s, c); }
+        return r;
+    }
+
+    bool ensureMicPermission() {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return false; }
+        jobject activity = app->activity->clazz;
+        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "requestMicPermission", "()Z");
+        if (!jniOk(env) || m == NULL) { return false; }
+        const jboolean ok = env->CallBooleanMethod(activity, m);
+        return jniOk(env) && ok == JNI_TRUE;
+    }
+
+    void setBluetoothSco(bool on) {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return; }
+        jobject activity = app->activity->clazz;
+        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "setBluetoothMic", "(Z)V");
+        if (!jniOk(env) || m == NULL) { return; }
+        env->CallVoidMethod(activity, m, on ? JNI_TRUE : JNI_FALSE);
+        jniOk(env);
     }
 
     bool setClipboardText(const char* text) {

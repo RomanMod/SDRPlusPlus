@@ -17,6 +17,8 @@ import android.view.KeyEvent;
 import android.view.inputmethod.InputMethodManager;
 import android.util.Log;
 import android.content.res.AssetManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 
 import androidx.core.app.ActivityCompat;
 
@@ -105,6 +107,44 @@ class MainActivity : NativeActivity() {
         // Hide bars again
         hideSystemBars();
         super.onResume();
+    }
+
+    // [FEATURE] Microphones for the "Phone Mic" source (called from native code)
+    fun requestMicPermission(): Boolean {
+        if (PermissionChecker.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        runOnUiThread { ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 2) };
+        return false;
+    }
+
+    fun listAudioInputs(): String {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager;
+        val out = StringBuilder();
+        for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            val kind: String? = when (d.type) {
+                AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Built-in mic " + d.address;
+                AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headset";
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth " + d.productName;
+                AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB " + d.productName;
+                AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE -> "Line input";
+                else -> null;
+            }
+            if (kind == null) { continue; }
+            out.append(d.id).append('\t').append(d.type).append('\t').append(kind.replace('\n', ' ').replace('\t', ' ').trim()).append('\n');
+        }
+        return out.toString();
+    }
+
+    fun setBluetoothMic(on: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager;
+        if (on) {
+            am.startBluetoothSco();
+            am.isBluetoothScoOn = true;
+        } else {
+            am.isBluetoothScoOn = false;
+            am.stopBluetoothSco();
+        }
     }
 
     fun showSoftInput() {
