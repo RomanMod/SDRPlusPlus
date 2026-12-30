@@ -256,8 +256,9 @@ namespace ImGui {
 
         // [FEATURE] "Tracks": the waterfall PICTURE is processed so that steady carriers stand out. Only what is drawn changes, not the
         // reception, the graph or any measurement.
-        bool wfTracks = false;
-        void setWaterfallTracks(bool on);
+        // 0 = normal, 1 = tracks, 2 = two halves (normal on top, tracks below), 3 = both mixed in one picture
+        int wfMode = 0;
+        void setWaterfallMode(int mode);
 
         // [FEATURE] Spectrum normalization (flattens the noise floor of the displayed FFT)
         bool normalizeSpectrum = false;
@@ -532,6 +533,7 @@ namespace ImGui {
         std::vector<float> wfTrackOut;
         const float* enhanceTracks(const float* line, int n);
         void drawWaterfallButtons();
+        void paintWaterfallRow(uint32_t* row, const float* line, const float* tracks); // tracks != NULL: lay them over the line
         float markerLevel[2] = { -1000.0f, -1000.0f }; // the level written at a marker (rewritten every 5 s)
         float markerPending[2] = { -1000.0f, -1000.0f };
         double markerLevelFreq[2] = { 0.0, 0.0 };

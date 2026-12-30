@@ -135,7 +135,7 @@ namespace displaymenu {
         gui::waterfall.setFFTSmoothing(fftSmoothing);
         if (core::configManager.conf.contains("waterfallAveraging")) { wfAveraging = std::clamp<int>((int)core::configManager.conf["waterfallAveraging"], 1, 32); }
         gui::waterfall.setWaterfallAveraging(wfAveraging);
-        if (core::configManager.conf.contains("waterfallTracks")) { gui::waterfall.setWaterfallTracks(core::configManager.conf["waterfallTracks"]); }
+        if (core::configManager.conf.contains("waterfallMode")) { gui::waterfall.setWaterfallMode(core::configManager.conf["waterfallMode"]); }
         snrSmoothing = core::configManager.conf["snrSmoothing"];
         snrSmoothingSpeed = core::configManager.conf["snrSmoothingSpeed"];
         gui::waterfall.setSNRSmoothing(snrSmoothing);

@@ -362,7 +362,7 @@ void MainWindow::drawSidePanel() {
     };
 
     // A row of two buttons that belong together, with a thin frame around them
-    const float pad = 3.0f * ui;
+    const float pad = 2.0f * ui;
     const ImVec2 gs((full - gap - (2.0f * pad)) / 2.0f, bs.y);
     auto groupBtn = [&](const char* label, bool active) {
         if (active) { pushOnColors(on); }
@@ -371,14 +371,13 @@ void MainWindow::drawSidePanel() {
         return hit;
     };
     auto groupBegin = [&]() {
-        ImGui::Dummy(ImVec2(0.0f, pad));
+        ImGui::Dummy(ImVec2(0.0f, 0.0f)); // one spacing between two frames
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
         return ImGui::GetCursorScreenPos();
     };
     auto groupEnd = [&](const ImVec2& first) {
         const ImVec2 last = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRect(ImVec2(first.x - pad, first.y - pad), ImVec2(last.x + pad, last.y + pad), IM_COL32(170, 170, 170, 150), 5.0f * ui, 0, ui);
-        ImGui::Dummy(ImVec2(0.0f, pad));
     };
 
     // ---- the snapshot of the screen: take it, and switch it on / off (needs the band_ranker module)
@@ -429,7 +428,8 @@ void MainWindow::drawSidePanel() {
     // ---- the automatic shift in one row: back, its speed (a list), forward
     if (shiftAvailable) {
         static const char* shortSpeed[shiftSpeedCount] = { ".5k", "1k", "2k", "5k", "10k", "25k", "50k", ".1M", ".25M", ".5M", "1M" };
-        const ImVec2 ts((full - (2.0f * gap)) / 3.0f, bs.y);
+        const ImVec2 ts((full - (2.0f * gap) - (2.0f * pad)) / 3.0f, bs.y);
+        const ImVec2 first = groupBegin();
         if (shiftDir < 0) { pushOnColors(on); }
         const bool backNow = shiftDir < 0;
         if (ImGui::Button("<<##sdrpp_q_back", ts)) { shiftDir = backNow ? 0 : -1; shiftChanged = true; }
@@ -449,12 +449,15 @@ void MainWindow::drawSidePanel() {
         if (fwdNow) { pushOnColors(on); }
         if (ImGui::Button(">>##sdrpp_q_fwd", ts)) { shiftDir = fwdNow ? 0 : 1; shiftChanged = true; }
         if (fwdNow) { ImGui::PopStyleColor(3); }
+        groupEnd(first);
     }
 
     // ---- waterfall speed
     const int rate = displaymenu::getFFTRate();
     const float third = (full - (2.0f * gap)) / 3.0f;
-    if (ImGui::Button("-##sdrpp_q_wfdn", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate - ((rate <= 5) ? 1 : 5)); }
+    const float wfW = (full - (2.0f * gap) - (2.0f * pad)) / 3.0f;
+    const ImVec2 wfFirst = groupBegin();
+    if (ImGui::Button("-##sdrpp_q_wfdn", ImVec2(wfW, bs.y))) { displaymenu::setFFTRate(rate - ((rate <= 5) ? 1 : 5)); }
     ImGui::SameLine();
     // the middle button shows the speed; a tap pauses the waterfall, another one lets it run again
     char rt[32];
@@ -462,10 +465,12 @@ void MainWindow::drawSidePanel() {
     else { snprintf(rt, sizeof(rt), "%d##sdrpp_q_wfp", rate); }
     const bool paused = gui::waterfall.wfPaused;
     if (paused) { pushOnColors(on); }
-    if (ImGui::Button(rt, ImVec2(third, bs.y))) { gui::waterfall.wfPaused = !gui::waterfall.wfPaused; }
+    if (ImGui::Button(rt, ImVec2(wfW, bs.y))) { gui::waterfall.wfPaused = !gui::waterfall.wfPaused; }
     if (paused) { ImGui::PopStyleColor(3); }
     ImGui::SameLine();
-    if (ImGui::Button("+##sdrpp_q_wfup", ImVec2(third, bs.y))) { displaymenu::setFFTRate(rate + ((rate < 5) ? 1 : 5)); }
+    if (ImGui::Button("+##sdrpp_q_wfup", ImVec2(wfW, bs.y))) { displaymenu::setFFTRate(rate + ((rate < 5) ? 1 : 5)); }
+    groupEnd(wfFirst);
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
 
     // ---- the three sliders
     const float colW = third;

@@ -546,9 +546,9 @@ namespace ImGui {
                 break;
             }
             case 6:
-                setWaterfallTracks(!wfTracks);
+                setWaterfallMode((wfMode + 1) % 4);
                 core::configManager.acquire();
-                core::configManager.conf["waterfallTracks"] = wfTracks;
+                core::configManager.conf["waterfallMode"] = wfMode;
                 core::configManager.release(true);
                 break;
             case 3:
@@ -1452,11 +1452,22 @@ namespace ImGui {
         if (waterfallFb != NULL) { updateWaterfallFb(); }
     }
 
-    void WaterFall::setWaterfallTracks(bool on) {
+    void WaterFall::setWaterfallMode(int mode) {
         std::lock_guard<std::recursive_mutex> lck(buf_mtx);
-        wfTracks = on;
+        wfMode = std::clamp<int>(mode, 0, 3);
         wfTrackAcc.clear();
         if (waterfallFb != NULL) { updateWaterfallFb(); }
+    }
+
+    // One row of the picture. With tracks given, the normal line is dimmed a little and the tracks are laid over it (the brighter wins)
+    void WaterFall::paintWaterfallRow(uint32_t* row, const float* line, const float* tracks) {
+        const float range = waterfallMax - waterfallMin;
+        for (int j = 0; j < dataWidth; j++) {
+            float v = line[j];
+            if (tracks != NULL) { v = std::max<float>(waterfallMin + (0.65f * (v - waterfallMin)), tracks[j]); }
+            const float pixel = (std::clamp<float>(v, waterfallMin, waterfallMax) - waterfallMin) / range;
+            row[j] = waterfallPallet[(int)(pixel * (WATERFALL_RESOLUTION - 1))];
+        }
     }
 
     // One waterfall line, older lines first. 1) the local noise (median of the neighbourhood) is taken away, so only what sticks out
@@ -1486,23 +1497,28 @@ namespace ImGui {
         return wfTrackOut.data();
     }
 
-    // "Tracks": over the top left corner of the waterfall, see-through like "Tools" on the graph
+    // The mode button in the empty strip left of the waterfall (it covers none of the picture): Tracks -> 2 views -> Mix -> normal
     void WaterFall::drawWaterfallButtons() {
         if (!waterfallVisible) { return; }
         ImDrawList* dl = window->DrawList;
         const float ui = style::uiScale;
         ImFont* font = ImGui::GetFont();
         const float fs = ImGui::GetFontSize() * 0.8f;
-        const ImVec2 ts = font->CalcTextSizeA(fs, 10000.0f, 0.0f, "Tracks");
-        const ImVec2 a(wfMin.x + (4.0f * ui), wfMin.y + (4.0f * ui));
-        const ImVec2 b(a.x + ts.x + (16.0f * ui), a.y + fs + (10.0f * ui));
-        const ImVec2 mp = ImGui::GetMousePos();
-        const bool hov = mp.x >= a.x && mp.x <= b.x && mp.y >= a.y && mp.y <= b.y;
-        const ImU32 fill = wfTracks ? IM_COL32(30, 115, 55, 215) : (hov ? IM_COL32(80, 80, 80, 215) : IM_COL32(40, 40, 40, 190));
-        dl->AddRectFilled(a, b, fill, 4.0f * ui);
-        dl->AddRect(a, b, IM_COL32(130, 130, 130, 220), 4.0f * ui);
-        dl->AddText(font, fs, ImVec2(a.x + (8.0f * ui), a.y + (5.0f * ui)), IM_COL32(240, 240, 240, 255), "Tracks");
+        const char* label = (wfMode == 2) ? "2 views" : ((wfMode == 3) ? "Mix" : "Tracks"); // "Tracks" grey = normal picture
+        const float bwT = font->CalcTextSizeA(fs, 10000.0f, 0.0f, "2 views").x + (8.0f * ui);
+        const ImVec2 a(std::max<float>(wfMin.x - bwT - (2.0f * ui), window->Pos.x + (1.0f * ui)), wfMin.y + (6.0f * ui));
+        const ImVec2 b(a.x + bwT, a.y + fs + (16.0f * ui));
+        const ImVec2 ts = font->CalcTextSizeA(fs, 10000.0f, 0.0f, label);
+        dl->AddRectFilled(a, b, (wfMode != 0) ? IM_COL32(30, 115, 55, 255) : IM_COL32(40, 40, 40, 255), 4.0f * ui);
+        dl->AddRect(a, b, IM_COL32(150, 150, 150, 230), 4.0f * ui);
+        dl->AddText(font, fs, ImVec2(a.x + ((bwT - ts.x) / 2.0f), a.y + (8.0f * ui)), IM_COL32(240, 240, 240, 255), label);
         toolBtns.push_back({ a, b, 6 }); // clicks are handled with the other tool buttons
+
+        // the border between the two halves
+        if (wfMode == 2 && waterfallHeight > 3) {
+            const float y = wfMin.y + ((wfMax.y - wfMin.y) * (float)(waterfallHeight / 2) / (float)waterfallHeight);
+            dl->AddLine(ImVec2(wfMin.x, y), ImVec2(wfMax.x, y), IM_COL32(255, 255, 255, 200), 2.0f * ui);
+        }
     }
 
     void WaterFall::setScreenMargin(float marginDb) {
@@ -2152,12 +2168,12 @@ namespace ImGui {
         std::vector<float> rfiTmp;
         const bool subRfi = subtractRfi;
         if (subRfi) { rfiTmp.resize((size_t)dataWidth); }
-        float pixel;
-        float dataRange = waterfallMax - waterfallMin;
+        const int half = waterfallHeight / 2;
         int count = std::min<float>(waterfallHeight, fftLines);
         if (rawFFTs != NULL && fftLines >= 0) {
             wfAvgLine.clear();
             wfTrackAcc.clear();
+            std::fill(waterfallFb, waterfallFb + ((size_t)dataWidth * (size_t)waterfallHeight), (uint32_t)255 << 24);
             for (int i = count - 1; i >= 0; i--) { // oldest first, for the running average
                 doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[((i + currentFFTLine) % waterfallHeight) * rawFFTSize], tempData);
                 const float* wfSrc = tempData;
@@ -2172,16 +2188,14 @@ namespace ImGui {
                     }
                     wfSrc = wfAvgLine.data();
                 }
-                if (wfTracks) { wfSrc = enhanceTracks(wfSrc, dataWidth); }
-                for (int j = 0; j < dataWidth; j++) {
-                    pixel = (std::clamp<float>(wfSrc[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
-                    waterfallFb[(i * dataWidth) + j] = waterfallPallet[(int)(pixel * (WATERFALL_RESOLUTION - 1))];
+                const float* trk = (wfMode != 0) ? enhanceTracks(wfSrc, dataWidth) : NULL;
+                if (wfMode == 2) {
+                    // two halves showing the same newest lines: the normal picture above, the tracks below
+                    if (i < half) { paintWaterfallRow(&waterfallFb[i * dataWidth], wfSrc, NULL); }
+                    if (i < waterfallHeight - half) { paintWaterfallRow(&waterfallFb[(half + i) * dataWidth], trk, NULL); }
                 }
-            }
-
-            for (int i = count; i < waterfallHeight; i++) {
-                for (int j = 0; j < dataWidth; j++) {
-                    waterfallFb[(i * dataWidth) + j] = (uint32_t)255 << 24;
+                else {
+                    paintWaterfallRow(&waterfallFb[i * dataWidth], (wfMode == 1) ? trk : wfSrc, (wfMode == 3) ? trk : NULL);
                 }
             }
         }
@@ -2471,9 +2485,6 @@ namespace ImGui {
         if (waterfallVisible) {
             doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[currentFFTLine * rawFFTSize], latestFFT);
             if (!wfPaused) {
-                memmove(&waterfallFb[dataWidth], waterfallFb, dataWidth * (waterfallHeight - 1) * sizeof(uint32_t));
-                float pixel;
-                float dataRange = waterfallMax - waterfallMin;
                 const float* wfLine = latestFFT;
                 if (subtractRfi) {
                     rfiWfTmp.resize((size_t)dataWidth);
@@ -2487,11 +2498,18 @@ namespace ImGui {
                     }
                     wfLine = wfAvgLine.data();
                 }
-                if (wfTracks) { wfLine = enhanceTracks(wfLine, dataWidth); }
-                for (int j = 0; j < dataWidth; j++) {
-                    pixel = (std::clamp<float>(wfLine[j], waterfallMin, waterfallMax) - waterfallMin) / dataRange;
-                    int id = (int)(pixel * (WATERFALL_RESOLUTION - 1));
-                    waterfallFb[j] = waterfallPallet[id];
+                const float* trk = (wfMode != 0) ? enhanceTracks(wfLine, dataWidth) : NULL;
+                const int half = waterfallHeight / 2;
+                if (wfMode == 2 && half > 1) {
+                    // each half scrolls by itself
+                    memmove(&waterfallFb[dataWidth], waterfallFb, (size_t)dataWidth * (size_t)(half - 1) * sizeof(uint32_t));
+                    memmove(&waterfallFb[(half + 1) * dataWidth], &waterfallFb[half * dataWidth], (size_t)dataWidth * (size_t)(waterfallHeight - half - 1) * sizeof(uint32_t));
+                    paintWaterfallRow(waterfallFb, wfLine, NULL);
+                    paintWaterfallRow(&waterfallFb[half * dataWidth], trk, NULL);
+                }
+                else {
+                    memmove(&waterfallFb[dataWidth], waterfallFb, (size_t)dataWidth * (size_t)(waterfallHeight - 1) * sizeof(uint32_t));
+                    paintWaterfallRow(waterfallFb, (wfMode == 1) ? trk : wfLine, (wfMode == 3) ? trk : NULL);
                 }
                 waterfallUpdate = true;
             }
