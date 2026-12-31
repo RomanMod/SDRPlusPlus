@@ -1,3 +1,4 @@
+#include <gui/screenshot.h>
 #include <backend.h>
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -217,6 +218,7 @@ namespace backend {
         glClearColor(gui::themeManager.clearColor.x, gui::themeManager.clearColor.y, gui::themeManager.clearColor.z, gui::themeManager.clearColor.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        { int fbW, fbH; glfwGetFramebufferSize(window, &fbW, &fbH); screenshot::afterRender(fbW, fbH); } // [FEATURE]
 
         glfwSwapInterval(vsync);
         glfwSwapBuffers(window);

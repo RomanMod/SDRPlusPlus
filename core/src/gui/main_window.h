@@ -37,6 +37,7 @@ public:
     // [FEATURE] Quick auto-shift buttons next to the frequency display. The motion itself is made by a module (band_ranker): it sets
     // shiftAvailable, publishes the state in shiftDir and takes over what the buttons changed (shiftChanged).
     bool shiftAvailable = false;
+    bool shiftSeek = false;        // true: the shift stops at the next peak; false: it runs until stopped
     int shiftDir = 0;              // -1 back, 0 stopped, +1 forward
     int shiftSpeedId = 4;          // index into the speed list, chosen in the menu of the middle button (hold it)
     int shiftMode = 0;             // 0 = the whole scale moves, 1 = only the tuned frequency

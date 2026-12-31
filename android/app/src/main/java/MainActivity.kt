@@ -147,6 +147,11 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    // [FEATURE] makes a saved screenshot appear in the gallery (called from native code)
+    fun scanFile(path: String) {
+        android.media.MediaScannerConnection.scanFile(this, arrayOf(path), arrayOf("image/png"), null);
+    }
+
     fun showSoftInput() {
         val inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager;
         inputMethodManager.showSoftInput(window.decorView, 0);

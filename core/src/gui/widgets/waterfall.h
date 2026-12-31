@@ -213,6 +213,10 @@ namespace ImGui {
         // the strongest first, at most 8: (frequency, level). The debug log notes when one appears or disappears.
         std::vector<std::pair<double, float>> standingPeaks();
 
+        // [FEATURE] The nearest peak beyond "from" + guard in direction dir (+1 up, -1 down) on the graph as shown. A peak is what
+        // reaches the level line when that is on, otherwise 10 dB over the noise. The DC spike at the center does not count.
+        bool nextPeak(double from, int dir, double guardHz, double& freq);
+
         // [FEATURE] "Hold ∞": the highest level every point of the graph has had since it was switched on, in its own colour. It does
         // not decay (the ordinary FFT Hold does). It follows the spectrum when the center is shifted and starts over on a zoom.
         void setMaxHold(bool on);

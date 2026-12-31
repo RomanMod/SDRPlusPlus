@@ -20,6 +20,8 @@ namespace backend {
     // [FEATURE] System clipboard and the share sheet, done with JNI only (no Java/Kotlin changes). All return false on failure.
     bool setClipboardText(const char* text);
 
+    void scanFile(const std::string& path); // [FEATURE] a new picture for the gallery
+
     // [FEATURE] true while two fingers are on the screen: their distance and the point between them, in pixels
     bool getPinch(float& dist, float& midX, float& midY);
 

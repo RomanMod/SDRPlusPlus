@@ -646,6 +646,7 @@ private:
             }
             else if (settingsChanged && driftDir != 0) { startDrift(driftDir); } // continue from the current position with the new mode
             if (settingsChanged) { saveCurrent(); }
+            seekMode = mw.shiftSeek && driftDir != 0; // only the side panel buttons ask for "to the next peak"
         }
         else {
             mw.shiftSpeedId = st.driftSpeedId;
@@ -681,6 +682,8 @@ private:
         driftLastTime = ImGui::GetTime();
         driftLastApply = 0.0;
         driftDir = dir;
+        seekMode = false;
+        seekTarget = seekSeen = NAN;
     }
 
     void driftTick() {
@@ -697,7 +700,7 @@ private:
         const double rate = driftRate(st.driftSpeedId);
         if (st.driftMode == 0) {
             // Nobody else moves the center while we drift: if it is not where we put it, the user tuned (digits, dragging the scale)
-            if (fabs(actual - driftApplied) > 1.5) { driftFreq = actual; driftApplied = actual; }
+            if (fabs(actual - driftApplied) > 1.5) { driftFreq = actual; driftApplied = actual; seekTarget = seekSeen = NAN; }
         }
         else if (fabs(actual - driftFreq) > std::max<double>(300.0, 5.0 * rate * dt)) {
             // The user tuned somewhere else in the meantime (frequency digits, a list, a click): continue from there
@@ -709,10 +712,37 @@ private:
             else if (driftFreq <= st.startFreq) { driftFreq = st.startFreq; driftDir = 1; }
         }
         if (driftFreq <= 0.0) { driftFreq = 0.0; driftDir = 0; }
+        // To the next peak: it shall end up on the tuned frequency (without a VFO: a little right of the middle of the screen)
+        bool arrived = false;
+        if (seekMode && driftDir != 0) {
+            const std::string vfo = gui::waterfall.selectedVFO;
+            double refOff = 0.0, guard = 3000.0;
+            if (!vfo.empty() && gui::waterfall.vfos.find(vfo) != gui::waterfall.vfos.end()) {
+                if (st.driftMode == 0) { refOff = gui::waterfall.vfos[vfo]->centerOffset; }
+                guard = std::max<double>(guard, gui::waterfall.vfos[vfo]->bandwidth / 2.0);
+            }
+            else if (st.driftMode == 0) {
+                refOff = gui::waterfall.getViewOffset() + (0.1 * gui::waterfall.getViewBandwidth());
+            }
+            if (std::isnan(seekTarget) && now - seekLook >= 0.15) {
+                seekLook = now;
+                double peak;
+                if (gui::waterfall.nextPeak(driftFreq + refOff, driftDir, guard, peak)) {
+                    if (!std::isnan(seekSeen) && fabs(peak - seekSeen) <= std::max<double>(3000.0, gui::waterfall.getViewBandwidth() / 200.0)) { seekTarget = peak - refOff; }
+                    seekSeen = peak;
+                }
+                else { seekSeen = NAN; }
+            }
+            if (!std::isnan(seekTarget) && (driftFreq - seekTarget) * (double)driftDir >= 0.0) {
+                driftFreq = seekTarget;
+                driftLastApply = 0.0; // the last step is made at once
+                arrived = true;
+            }
+        }
         const double target = round(driftFreq);
         if (st.driftMode == 0) {
             // The hardware is retuned at most 25 times per second; between the steps the scale holds still (a step is 1 Hz to a few kHz)
-            if (fabs(target - actual) < 1.0 || (now - driftLastApply) < 0.04) { return; }
+            if (fabs(target - actual) < 1.0 || (now - driftLastApply) < 0.04) { if (arrived) { driftDir = 0; } return; }
             driftLastApply = now;
             driftApplied = target;
             gui::waterfall.setCenterFrequency(target);
@@ -721,8 +751,13 @@ private:
         else if (fabs(target - actual) >= 1.0) {
             tuner::normalTuning(gui::waterfall.selectedVFO, target);
         }
+        if (arrived) { driftDir = 0; }
     }
 
+    bool seekMode = false;       // stop at the next peak
+    double seekTarget = NAN;     // where the drift has to be for that peak to sit on the tuned frequency
+    double seekSeen = NAN;       // the peak found at the last look (it must be there twice: not a flash of noise)
+    double seekLook = 0.0;
     double driftApplied = 0.0;   // the center frequency we set last (mode 0)
     double driftLastApply = 0.0;
     int driftDir = 0; // -1 back, 0 stopped, +1 forward

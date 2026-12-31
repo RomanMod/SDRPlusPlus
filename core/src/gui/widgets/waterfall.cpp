@@ -7,6 +7,7 @@
 #include <utils/flog.h>
 #include <gui/gui.h>
 #include <core.h>
+#include <gui/screenshot.h>
 #ifdef __ANDROID__
 #include <android_backend.h>
 #endif
@@ -545,6 +546,7 @@ namespace ImGui {
                 }
                 break;
             }
+            case 7: screenshot::request(); break;
             case 6:
                 setWaterfallMode((wfMode + 1) % 4);
                 core::configManager.acquire();
@@ -1056,7 +1058,7 @@ namespace ImGui {
         int count = 0;
         float toolsRight = -1.0f, toolsBottom = -1.0f; // the Tools buttons at the top left must stay free
         for (const ToolBtn& b : toolBtns) {
-            if (b.id == 6) { continue; } // the button beside the waterfall
+            if (b.id >= 6) { continue; } // the buttons beside the waterfall
             toolsRight = std::max<float>(toolsRight, b.b.x);
             toolsBottom = std::max<float>(toolsBottom, b.b.y);
         }
@@ -1228,6 +1230,45 @@ namespace ImGui {
             out.push_back({ lowerFreq + (((double)cand[k].second + 0.5) * viewBandwidth / (double)w), cand[k].first });
         }
         return out;
+    }
+
+    bool WaterFall::nextPeak(double from, int dir, double guardHz, double& freq) {
+        int w = 0;
+        float* d = acquireLatestFFT(w);
+        if (d == NULL) { return false; }
+        std::vector<float> line(d, d + w);
+        releaseLatestFFT();
+        if (w < 32 || viewBandwidth <= 0.0 || dir == 0) { return false; }
+        if (subtractRfi) {
+            std::vector<float> tmp((size_t)w);
+            applyRfiSubtraction(line.data(), tmp.data(), w, rfiCurGain);
+            line.swap(tmp);
+        }
+        std::vector<float> v = line;
+        std::nth_element(v.begin(), v.begin() + (long)(v.size() / 4), v.end());
+        const float thr = peakLineOn ? peakLineDb : (v[v.size() / 4] + 10.0f);
+        const double pxHz = viewBandwidth / (double)w;
+        const double guard = std::max<double>(guardHz, 6.0 * pxHz);
+        double best = 0.0;
+        bool found = false;
+        for (int i = 3; i < w - 3; i++) {
+            if (line[(size_t)i] < thr) { continue; }
+            bool isMax = true;
+            for (int k = -3; k <= 3 && isMax; k++) {
+                if (line[(size_t)(i + k)] > line[(size_t)i]) { isMax = false; }
+            }
+            if (!isMax) { continue; }
+            const double f = lowerFreq + (((double)i + 0.5) * pxHz);
+            if (fabs(f - centerFreq) <= std::max<double>(5000.0, 2.0 * pxHz)) { continue; }
+            const double ahead = (f - from) * (double)dir;
+            if (ahead <= guard) { continue; }
+            if (!found || ahead < best) {
+                best = ahead;
+                freq = f;
+                found = true;
+            }
+        }
+        return found;
     }
 
     std::vector<std::string> WaterFall::subtractionReport() {
@@ -1503,6 +1544,43 @@ namespace ImGui {
         ImDrawList* dl = window->DrawList;
         const float ui = style::uiScale;
         ImFont* font = ImGui::GetFont();
+
+        // [FEATURE] A faint red ruler at the bottom of the frequency scale: kHz from the center of the received band (the local
+        // oscillator = 0), a mark every 50 kHz. It shows where in the band the view is, also when zoomed.
+        if (viewBandwidth > 0.0 && wholeBandwidth > 0.0 && dataWidth > 1) {
+            const double pxPerKHz = (double)dataWidth / (viewBandwidth / 1000.0);
+            const int halfK = (int)floor((wholeBandwidth / 2.0) / 1000.0);
+            const int tickK = (50.0 * pxPerKHz > 160.0 * ui) ? 10 : 50; // deep zoom: finer marks, or there would be hardly any
+            int labelK = tickK;
+            for (int cand : { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 }) {
+                labelK = cand;
+                if (cand >= tickK && (double)cand * pxPerKHz >= 34.0 * ui) { break; }
+            }
+            const float fsR = ImGui::GetFontSize() * 0.55f;
+            const float yLine = wfMin.y - (3.0f * ui);
+            auto xOf = [&](double k) { return fftAreaMin.x + (float)((((centerFreq + (k * 1000.0)) - lowerFreq) / viewBandwidth) * (double)dataWidth); };
+            const float xl = std::max<float>(fftAreaMin.x, xOf(-halfK)), xr = std::min<float>(fftAreaMax.x, xOf(halfK));
+            if (xr > xl) { dl->AddLine(ImVec2(xl, yLine), ImVec2(xr, yLine), IM_COL32(255, 60, 60, 80), 1.0f); }
+            auto mark = [&](int k) {
+                const float x = xOf(k);
+                if (x < fftAreaMin.x || x > fftAreaMax.x) { return; }
+                const bool zero = (k == 0);
+                const bool named = zero || (k % labelK) == 0;
+                const float h = (zero ? 9.0f : (named ? 6.0f : 3.0f)) * ui;
+                dl->AddLine(ImVec2(x, yLine - h), ImVec2(x, yLine), IM_COL32(255, 70, 70, zero ? 220 : 110), zero ? (1.5f * ui) : 1.0f);
+                if (!named) { return; }
+                char t[16];
+                snprintf(t, sizeof(t), (k > 0) ? "+%d" : "%d", k);
+                const ImVec2 ts = font->CalcTextSizeA(fsR, 10000.0f, 0.0f, t);
+                const float tx = std::clamp<float>(x - (ts.x / 2.0f), fftAreaMin.x, fftAreaMax.x - ts.x);
+                dl->AddText(font, fsR, ImVec2(tx, yLine - h - fsR), IM_COL32(255, 110, 110, zero ? 235 : 160), t);
+            };
+            mark(0);
+            for (int k = tickK; k <= halfK; k += tickK) {
+                mark(k);
+                mark(-k);
+            }
+        }
         const float fs = ImGui::GetFontSize() * 0.8f;
         const char* label = (wfMode == 2) ? "2 views" : ((wfMode == 3) ? "Mix" : "Tracks"); // "Tracks" grey = normal picture
         const float bwT = font->CalcTextSizeA(fs, 10000.0f, 0.0f, "2 views").x + (8.0f * ui);
@@ -1513,6 +1591,16 @@ namespace ImGui {
         dl->AddRect(a, b, IM_COL32(150, 150, 150, 230), 4.0f * ui);
         dl->AddText(font, fs, ImVec2(a.x + ((bwT - ts.x) / 2.0f), a.y + (8.0f * ui)), IM_COL32(240, 240, 240, 255), label);
         toolBtns.push_back({ a, b, 6 }); // clicks are handled with the other tool buttons
+
+        // "Shot": a picture of the screen to draw and write on, under the mode button
+        {
+            const ImVec2 sa(a.x, b.y + (8.0f * ui)), sb(b.x, b.y + (8.0f * ui) + (b.y - a.y));
+            const ImVec2 ss = font->CalcTextSizeA(fs, 10000.0f, 0.0f, "Shot");
+            dl->AddRectFilled(sa, sb, IM_COL32(40, 40, 40, 255), 4.0f * ui);
+            dl->AddRect(sa, sb, IM_COL32(150, 150, 150, 230), 4.0f * ui);
+            dl->AddText(font, fs, ImVec2(sa.x + ((bwT - ss.x) / 2.0f), sa.y + (8.0f * ui)), IM_COL32(240, 240, 240, 255), "Shot");
+            toolBtns.push_back({ sa, sb, 7 });
+        }
 
         // the border between the two halves
         if (wfMode == 2 && waterfallHeight > 3) {

@@ -12,6 +12,7 @@
 #include <GLES3/gl3.h>
 #include <stdint.h>
 #include <gui/icons.h>
+#include <gui/screenshot.h>
 #include <gui/style.h>
 #include <gui/menus/theme.h>
 #include <filesystem>
@@ -206,6 +207,7 @@ namespace backend {
         glClearColor(gui::themeManager.clearColor.x, gui::themeManager.clearColor.y, gui::themeManager.clearColor.z, gui::themeManager.clearColor.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        screenshot::afterRender((int)dSize.x, (int)dSize.y); // [FEATURE]
         eglSwapBuffers(_EglDisplay, _EglSurface);
     }
 
@@ -507,6 +509,19 @@ namespace backend {
         jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "setBluetoothMic", "(Z)V");
         if (!jniOk(env) || m == NULL) { return; }
         env->CallVoidMethod(activity, m, on ? JNI_TRUE : JNI_FALSE);
+        jniOk(env);
+    }
+
+    // [FEATURE] tells Android about a new picture, so that the gallery shows it
+    void scanFile(const std::string& path) {
+        JniScope js;
+        JNIEnv* env = js.env;
+        if (env == NULL) { return; }
+        jobject activity = app->activity->clazz;
+        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "scanFile", "(Ljava/lang/String;)V");
+        if (!jniOk(env) || m == NULL) { return; }
+        jstring s = env->NewStringUTF(path.c_str());
+        env->CallVoidMethod(activity, m, s);
         jniOk(env);
     }
 

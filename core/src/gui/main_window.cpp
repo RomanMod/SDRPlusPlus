@@ -6,6 +6,7 @@
 #include <gui/main_window.h>
 #include <gui/gui.h>
 #include "imgui.h"
+#include <imgui_internal.h>
 #include <stdio.h>
 #include <thread>
 #include <complex>
@@ -20,6 +21,7 @@
 #include <core.h>
 #include <gui/menus/source.h>
 #include <gui/menus/display.h>
+#include <gui/screenshot.h>
 #include <gui/menus/bandplan.h>
 #include <gui/menus/sink.h>
 #include <gui/menus/vfo_color.h>
@@ -430,10 +432,30 @@ void MainWindow::drawSidePanel() {
         static const char* shortSpeed[shiftSpeedCount] = { ".5k", "1k", "2k", "5k", "10k", "25k", "50k", ".1M", ".25M", ".5M", "1M" };
         const ImVec2 ts((full - (2.0f * gap) - (2.0f * pad)) / 3.0f, bs.y);
         const ImVec2 first = groupBegin();
-        if (shiftDir < 0) { pushOnColors(on); }
-        const bool backNow = shiftDir < 0;
-        if (ImGui::Button("<<##sdrpp_q_back", ts)) { shiftDir = backNow ? 0 : -1; shiftChanged = true; }
-        if (backNow) { ImGui::PopStyleColor(3); }
+        // a tap: move to the next peak and stop there (a tap while moving stops); held for 3 s: keep moving
+        static bool held[2] = { false, false };
+        auto shiftBtn = [&](int idx, int dir, const char* shortLab, const char* longLab) {
+            const bool mine = (shiftDir == dir);
+            const bool running = mine && !shiftSeek;
+            if (mine) { pushOnColors(on); }
+            char lab[32];
+            snprintf(lab, sizeof(lab), "%s###sdrpp_q_shift%d", running ? longLab : shortLab, idx);
+            const bool tapped = ImGui::Button(lab, ts);
+            if (mine) { ImGui::PopStyleColor(3); }
+            if (ImGui::IsItemActivated()) { held[idx] = false; }
+            if (ImGui::IsItemActive() && !held[idx] && ImGui::GetIO().MouseDownDuration[0] >= 3.0f) {
+                held[idx] = true;
+                shiftDir = dir;
+                shiftSeek = false;
+                shiftChanged = true;
+            }
+            if (tapped && !held[idx]) {
+                shiftDir = (shiftDir == dir) ? 0 : dir;
+                shiftSeek = true;
+                shiftChanged = true;
+            }
+        };
+        shiftBtn(0, -1, "<<", "<<<");
         ImGui::SameLine();
         char lab[32];
         snprintf(lab, sizeof(lab), "%s##sdrpp_q_spd", shortSpeed[std::clamp<int>(shiftSpeedId, 0, shiftSpeedCount - 1)]);
@@ -445,10 +467,7 @@ void MainWindow::drawSidePanel() {
             ImGui::EndPopup();
         }
         ImGui::SameLine();
-        const bool fwdNow = shiftDir > 0;
-        if (fwdNow) { pushOnColors(on); }
-        if (ImGui::Button(">>##sdrpp_q_fwd", ts)) { shiftDir = fwdNow ? 0 : 1; shiftChanged = true; }
-        if (fwdNow) { ImGui::PopStyleColor(3); }
+        shiftBtn(1, 1, ">>", ">>>");
         groupEnd(first);
     }
 
@@ -585,7 +604,54 @@ static void rememberScreenState() {
     core::configManager.release(true);
 }
 
+// [FEATURE] Touch scrolling: a finger dragged up or down ANYWHERE on a panel that can scroll (the left menu, long lists, drop-down
+// lists) scrolls it, not only on the thin scroll bar. Once it is a swipe, the button or box it started on is not triggered.
+static void touchScroll() {
+    static ImGuiID targetId = 0;
+    static bool scrolling = false;
+    static ImVec2 start;
+    static float startScroll = 0.0f;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImVec2 mp = ImGui::GetMousePos();
+
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        targetId = 0;
+        scrolling = false;
+        return;
+    }
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        scrolling = false;
+        ImGuiWindow* w = g.HoveredWindow;
+        while (w != NULL && w->ScrollMax.y <= 0.0f && (w->Flags & ImGuiWindowFlags_ChildWindow)) { w = w->ParentWindow; }
+        targetId = 0;
+        if (w != NULL && w->ScrollMax.y > 0.0f) {
+            targetId = w->ID;
+            start = mp;
+            startScroll = w->Scroll.y;
+        }
+        return;
+    }
+    if (targetId == 0) { return; }
+    ImGuiWindow* target = ImGui::FindWindowByID(targetId);
+    if (target == NULL || g.ActiveId == ImGui::GetWindowScrollbarID(target, ImGuiAxis_Y)) { return; } // the scroll bar works as before
+
+    const float dx = mp.x - start.x, dy = mp.y - start.y;
+    if (!scrolling) {
+        const float slack = 12.0f * style::uiScale;
+        if (fabsf(dy) > slack && fabsf(dy) > 1.3f * fabsf(dx)) { scrolling = true; }
+        else if (fabsf(dx) > slack) {
+            targetId = 0; // sideways: a slider is being moved
+            return;
+        }
+    }
+    if (scrolling) {
+        ImGui::ClearActiveID();
+        ImGui::SetScrollY(target, startScroll - dy);
+    }
+}
+
 void MainWindow::draw() {
+    touchScroll();
     rememberScreenState();
     updateAutoRange();
     onFrameStart.emit(true);
@@ -598,6 +664,12 @@ void MainWindow::draw() {
         const auto elapsed = std::chrono::steady_clock::now() - lastFrame;
         if (elapsed < target) { std::this_thread::sleep_for(target - elapsed); }
         lastFrame = std::chrono::steady_clock::now();
+    }
+
+    // [FEATURE] The screenshot editor has the screen to itself (the receiver goes on behind it)
+    if (screenshot::active()) {
+        screenshot::draw();
+        return;
     }
 
     ImGui::Begin("Main", NULL, WINDOW_FLAGS);
@@ -746,52 +818,9 @@ void MainWindow::draw() {
         ImGui::PopID();
     }
 
-    // [FEATURE] Auto-shift buttons: back, "Auto" (a tap stops, holding it opens the menu of speeds) and forward
-    if (shiftAvailable) {
-        const ImVec4 on(0.15f, 0.5f, 0.2f, 1.0f);
-        const ImVec2 sb(34.0f * style::uiScale, btnSize.y + (10.0f * style::uiScale));
-        ImGui::SameLine();
-        ImGui::SetCursorPosY(origY);
-        if (shiftDir < 0) { pushOnColors(on); }
-        if (ImGui::Button("<<##sdrpp_shift_back", sb)) { shiftDir = (shiftDir < 0) ? 0 : -1; shiftChanged = true; }
-        if (shiftDir < 0) { ImGui::PopStyleColor(3); }
-
-        ImGui::SameLine();
-        ImGui::SetCursorPosY(origY);
-        static bool longFired = false;
-        if (shiftDir != 0) { pushOnColors(on); }
-        const bool tapped = ImGui::Button("Auto##sdrpp_shift_menu", ImVec2(48.0f * style::uiScale, sb.y));
-        if (shiftDir != 0) { ImGui::PopStyleColor(3); }
-        if (ImGui::IsItemActivated()) { longFired = false; }
-        if (ImGui::IsItemActive() && !longFired && ImGui::GetIO().MouseDownDuration[0] > 0.5f) {
-            longFired = true;
-            ImGui::OpenPopup("##sdrpp_shift_popup");
-        }
-        if (tapped && !longFired) { shiftDir = 0; shiftChanged = true; }
-        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Tap: stop. Hold: speed menu"); }
-
-        ImGui::SameLine();
-        ImGui::SetCursorPosY(origY);
-        if (shiftDir > 0) { pushOnColors(on); }
-        if (ImGui::Button(">>##sdrpp_shift_fwd", sb)) { shiftDir = (shiftDir > 0) ? 0 : 1; shiftChanged = true; }
-        if (shiftDir > 0) { ImGui::PopStyleColor(3); }
-
-        if (ImGui::BeginPopup("##sdrpp_shift_popup")) {
-            ImGui::TextUnformatted("Auto shift speed");
-            ImGui::Separator();
-            for (int i = 0; i < shiftSpeedCount; i++) {
-                if (ImGui::Selectable(shiftSpeedLabel(i), shiftSpeedId == i)) { shiftSpeedId = i; shiftChanged = true; }
-            }
-            ImGui::Separator();
-            if (ImGui::Selectable("Moves the whole scale", shiftMode == 0)) { shiftMode = 0; shiftChanged = true; }
-            if (ImGui::Selectable("Moves only the tuned frequency", shiftMode == 1)) { shiftMode = 1; shiftChanged = true; }
-            ImGui::EndPopup();
-        }
-    }
-
     ImGui::SameLine();
 
-    int snrOffset = 87.0f * style::uiScale;
+    int snrOffset = 10.0f * style::uiScale; // [FEATURE] no logo in the corner any more
     int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset, 100.0f * style::uiScale, 300.0f * style::uiScale);
     int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX());
 
@@ -806,11 +835,6 @@ void MainWindow::draw() {
     // ImGui::EndChild();
 
     // Logo button
-    ImGui::SetCursorPosX(ImGui::GetWindowSize().x - (48 * style::uiScale));
-    ImGui::SetCursorPosY(10.0f * style::uiScale);
-    if (ImGui::ImageButton(icons::LOGO, ImVec2(32 * style::uiScale, 32 * style::uiScale), ImVec2(0, 0), ImVec2(1, 1), 0)) {
-        showCredits = true;
-    }
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         showCredits = false;
     }
@@ -885,6 +909,9 @@ void MainWindow::draw() {
         else {
             firstMenuRender = false;
         }
+
+        // [FEATURE] "About" (was the logo at the top right): authors, libraries, version
+        if (ImGui::Button("About SDR++##sdrpp_about", ImVec2(ImGui::GetContentRegionAvail().x, 0))) { showCredits = true; }
 
         if (ImGui::CollapsingHeader("Debug")) {
             ImGui::Text("Frame time: %.3f ms/frame", ImGui::GetIO().DeltaTime * 1000.0f);
