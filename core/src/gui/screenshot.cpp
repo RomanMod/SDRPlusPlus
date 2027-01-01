@@ -39,6 +39,8 @@ namespace screenshot {
     static char text[256] = "";
     static bool textMode = false, barBottom = false, drawing = false;
     static std::string message;
+    static bool cropMode = false, cropping = false, hasCrop = false;
+    static ImVec2 cropA, cropB; // opposite corners of the chosen area
 
     void request() {
         if (state == IDLE) { state = CAPTURE; }
@@ -131,7 +133,18 @@ namespace screenshot {
     }
 
     static void save(int w, int h) {
-        const std::vector<uint8_t> px = readScreen(w, h);
+        std::vector<uint8_t> px = readScreen(w, h);
+        if (hasCrop) { // only the chosen area (the rows of px run bottom-up)
+            const int x0 = std::clamp<int>((int)std::min(cropA.x, cropB.x), 0, w - 1), x1 = std::clamp<int>((int)std::max(cropA.x, cropB.x), x0 + 1, w);
+            const int y0 = std::clamp<int>((int)std::min(cropA.y, cropB.y), 0, h - 1), y1 = std::clamp<int>((int)std::max(cropA.y, cropB.y), y0 + 1, h);
+            std::vector<uint8_t> part((size_t)(x1 - x0) * (size_t)(y1 - y0) * 4);
+            for (int row = 0; row < y1 - y0; row++) {
+                memcpy(&part[(size_t)row * (x1 - x0) * 4], &px[((size_t)(h - y1 + row) * w + x0) * 4], (size_t)(x1 - x0) * 4);
+            }
+            px.swap(part);
+            w = x1 - x0;
+            h = y1 - y0;
+        }
         const std::string dir = (std::string)core::args["root"] + "/screenshots";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
@@ -142,7 +155,11 @@ namespace screenshot {
         if (writePng(path, px.data(), w, h)) {
             message = "Saved: " + path;
 #ifdef __ANDROID__
-            backend::scanFile(path); // so that the gallery sees it
+            const std::string shown = backend::savePicture(path); // into the phone's Pictures, where the gallery looks
+            if (!shown.empty()) {
+                message = "Saved to " + shown;
+                remove(path.c_str());
+            }
 #endif
         }
         else { message = "Could not save to " + path; }
@@ -166,6 +183,7 @@ namespace screenshot {
             picH = h;
             items.clear();
             textMode = drawing = false;
+            cropMode = cropping = hasCrop = false;
             message.clear();
             state = EDIT;
         }
@@ -217,11 +235,35 @@ namespace screenshot {
         const float bh = 30.0f * ui;
         const float barH = (2.0f * bh) + (3.0f * gap) + (message.empty() ? 0.0f : ImGui::GetTextLineHeight() + gap);
         const float top = barBottom ? (screen.y - barH) : 0.0f;
+        // the chosen area: what is outside of it is dimmed
+        if (hasCrop || cropping) {
+            const ImVec2 lo(std::min(cropA.x, cropB.x), std::min(cropA.y, cropB.y)), hi(std::max(cropA.x, cropB.x), std::max(cropA.y, cropB.y));
+            const ImU32 dim = IM_COL32(0, 0, 0, 140);
+            dl->AddRectFilled(ImVec2(0, 0), ImVec2(screen.x, lo.y), dim);
+            dl->AddRectFilled(ImVec2(0, hi.y), ImVec2(screen.x, screen.y), dim);
+            dl->AddRectFilled(ImVec2(0, lo.y), ImVec2(lo.x, hi.y), dim);
+            dl->AddRectFilled(ImVec2(hi.x, lo.y), ImVec2(screen.x, hi.y), dim);
+            dl->AddRect(lo, hi, IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.5f * ui);
+        }
         dl->AddRectFilled(ImVec2(0, top), ImVec2(screen.x, top + barH), IM_COL32(25, 25, 25, 235));
 
         // row 1: colours, size, undo, save, close
         float x = gap;
         const float y1 = top + gap;
+        {
+            ImGui::SetCursorPos(ImVec2(x, y1));
+            if (ImGui::Button("Full##shot", ImVec2(44.0f * ui, bh))) { hasCrop = cropMode = cropping = false; }
+            x += (44.0f * ui) + gap;
+            ImGui::SetCursorPos(ImVec2(x, y1));
+            const bool lit = cropMode || hasCrop;
+            if (lit) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.5f, 0.2f, 1.0f)); }
+            if (ImGui::Button("Crop##shot", ImVec2(48.0f * ui, bh))) {
+                cropMode = true;
+                textMode = false;
+            }
+            if (lit) { ImGui::PopStyleColor(); }
+            x += (48.0f * ui) + gap;
+        }
         for (int i = 0; i < 6; i++) {
             ImGui::SetCursorPos(ImVec2(x, y1));
             ImGui::PushID(i);
@@ -268,7 +310,12 @@ namespace screenshot {
         const ImVec2 mp = ImGui::GetMousePos();
         const bool inBar = mp.y >= top && mp.y <= top + barH;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !inBar) {
-            if (!textMode) {
+            if (cropMode) {
+                cropA = cropB = mp;
+                cropping = true;
+                hasCrop = false;
+            }
+            else if (!textMode) {
                 items.push_back({ false, COLORS[color], size, { mp }, "" });
                 drawing = true;
             }
@@ -283,6 +330,13 @@ namespace screenshot {
             else {
                 const ImVec2 last = it.points.back();
                 if (std::abs(mp.x - last.x) + std::abs(mp.y - last.y) > 2.0f && it.points.size() < 4000) { it.points.push_back(mp); }
+            }
+        }
+        if (cropping) {
+            cropB = mp;
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                cropping = cropMode = false;
+                hasCrop = std::abs(cropB.x - cropA.x) > 20.0f && std::abs(cropB.y - cropA.y) > 20.0f; // a tap chooses nothing
             }
         }
         if (drawing && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {

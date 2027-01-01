@@ -147,9 +147,28 @@ class MainActivity : NativeActivity() {
         }
     }
 
-    // [FEATURE] makes a saved screenshot appear in the gallery (called from native code)
-    fun scanFile(path: String) {
-        android.media.MediaScannerConnection.scanFile(this, arrayOf(path), arrayOf("image/png"), null);
+    // [FEATURE] copies a screenshot into Pictures/SDRPP, where the gallery shows it (called from native code)
+    fun savePicture(path: String): String {
+        try {
+            val src = java.io.File(path);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues();
+                values.put("_display_name", src.name);
+                values.put("mime_type", "image/png");
+                values.put("relative_path", "Pictures/SDRPP");
+                val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return "";
+                val out = contentResolver.openOutputStream(uri) ?: return "";
+                out.use { o -> src.inputStream().use { i -> i.copyTo(o) } };
+            } else {
+                val pictures = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES);
+                val dst = java.io.File(java.io.File(pictures, "SDRPP"), src.name);
+                src.copyTo(dst, true);
+                android.media.MediaScannerConnection.scanFile(this, arrayOf(dst.absolutePath), arrayOf("image/png"), null);
+            }
+            return "Pictures/SDRPP/" + src.name;
+        } catch (e: Exception) {
+            return "";
+        }
     }
 
     fun showSoftInput() {

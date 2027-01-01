@@ -512,17 +512,21 @@ namespace backend {
         jniOk(env);
     }
 
-    // [FEATURE] tells Android about a new picture, so that the gallery shows it
-    void scanFile(const std::string& path) {
+    // [FEATURE] puts a picture into the phone's Pictures folder
+    std::string savePicture(const std::string& path) {
         JniScope js;
         JNIEnv* env = js.env;
-        if (env == NULL) { return; }
+        if (env == NULL) { return ""; }
         jobject activity = app->activity->clazz;
-        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "scanFile", "(Ljava/lang/String;)V");
-        if (!jniOk(env) || m == NULL) { return; }
-        jstring s = env->NewStringUTF(path.c_str());
-        env->CallVoidMethod(activity, m, s);
-        jniOk(env);
+        jmethodID m = env->GetMethodID(env->GetObjectClass(activity), "savePicture", "(Ljava/lang/String;)Ljava/lang/String;");
+        if (!jniOk(env) || m == NULL) { return ""; }
+        jstring in = env->NewStringUTF(path.c_str());
+        jstring out = (jstring)env->CallObjectMethod(activity, m, in);
+        if (!jniOk(env) || out == NULL) { return ""; }
+        const char* c = env->GetStringUTFChars(out, NULL);
+        std::string r = (c != NULL) ? c : "";
+        if (c != NULL) { env->ReleaseStringUTFChars(out, c); }
+        return r;
     }
 
     bool setClipboardText(const char* text) {

@@ -604,50 +604,34 @@ static void rememberScreenState() {
     core::configManager.release(true);
 }
 
-// [FEATURE] Touch scrolling: a finger dragged up or down ANYWHERE on a panel that can scroll (the left menu, long lists, drop-down
-// lists) scrolls it, not only on the thin scroll bar. Once it is a swipe, the button or box it started on is not triggered.
+// [FEATURE] A wide grab zone for the scroll bar: the bar stays as thin as it was, but a finger that comes down on the strip beside it
+// (the right edge of a panel that has a bar) drags it. Nothing under that strip reacts, so a slider cannot be changed by accident.
 static void touchScroll() {
     static ImGuiID targetId = 0;
-    static bool scrolling = false;
-    static ImVec2 start;
-    static float startScroll = 0.0f;
+    static float startY = 0.0f, startScroll = 0.0f;
     ImGuiContext& g = *ImGui::GetCurrentContext();
     const ImVec2 mp = ImGui::GetMousePos();
 
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         targetId = 0;
-        scrolling = false;
         return;
     }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        scrolling = false;
-        ImGuiWindow* w = g.HoveredWindow;
-        while (w != NULL && w->ScrollMax.y <= 0.0f && (w->Flags & ImGuiWindowFlags_ChildWindow)) { w = w->ParentWindow; }
         targetId = 0;
-        if (w != NULL && w->ScrollMax.y > 0.0f) {
-            targetId = w->ID;
-            start = mp;
-            startScroll = w->Scroll.y;
-        }
-        return;
+        ImGuiWindow* w = g.HoveredWindow;
+        while (w != NULL && !w->ScrollbarY && (w->Flags & ImGuiWindowFlags_ChildWindow)) { w = w->ParentWindow; }
+        if (w == NULL || !w->ScrollbarY || mp.x < w->Pos.x + w->Size.x - (34.0f * style::uiScale)) { return; }
+        targetId = w->ID;
+        startY = mp.y;
+        startScroll = w->Scroll.y;
+        g.IO.MouseClicked[ImGuiMouseButton_Left] = false; // the widgets do not see this touch
+        g.IO.MouseDoubleClicked[ImGuiMouseButton_Left] = false;
     }
     if (targetId == 0) { return; }
     ImGuiWindow* target = ImGui::FindWindowByID(targetId);
-    if (target == NULL || g.ActiveId == ImGui::GetWindowScrollbarID(target, ImGuiAxis_Y)) { return; } // the scroll bar works as before
-
-    const float dx = mp.x - start.x, dy = mp.y - start.y;
-    if (!scrolling) {
-        const float slack = 12.0f * style::uiScale;
-        if (fabsf(dy) > slack && fabsf(dy) > 1.3f * fabsf(dx)) { scrolling = true; }
-        else if (fabsf(dx) > slack) {
-            targetId = 0; // sideways: a slider is being moved
-            return;
-        }
-    }
-    if (scrolling) {
-        ImGui::ClearActiveID();
-        ImGui::SetScrollY(target, startScroll - dy);
-    }
+    if (target == NULL || target->Size.y <= 0.0f) { return; }
+    // like dragging the bar itself: the finger down = further down the list
+    ImGui::SetScrollY(target, startScroll + ((mp.y - startY) * ((target->ScrollMax.y + target->Size.y) / target->Size.y)));
 }
 
 void MainWindow::draw() {
@@ -673,6 +657,7 @@ void MainWindow::draw() {
     }
 
     ImGui::Begin("Main", NULL, WINDOW_FLAGS);
+    ImGui::SetScrollY(0.0f); // [FEATURE] the main window itself never scrolls (the top bar would move off the screen)
     ImVec4 textCol = ImGui::GetStyleColorVec4(ImGuiCol_Text);
 
     ImGui::WaterfallVFO* vfo = NULL;
