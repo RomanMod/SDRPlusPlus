@@ -819,7 +819,12 @@ void MainWindow::draw() {
 
     // ImGui::EndChild();
 
-    // Logo button
+    // [FEATURE] The logo button is gone, but its size is what gave the top bar its height: an empty item of the same height takes
+    // its place, otherwise the menu, the graph and the side panel move up over the top bar
+    ImGui::SetCursorPosX(ImGui::GetWindowSize().x - (2.0f * style::uiScale));
+    ImGui::SetCursorPosY(10.0f * style::uiScale);
+    ImGui::Dummy(ImVec2(1.0f, 32.0f * style::uiScale));
+
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         showCredits = false;
     }

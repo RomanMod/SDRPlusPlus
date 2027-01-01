@@ -18,7 +18,7 @@
 #include <vector>
 
 namespace screenshot {
-    enum State { IDLE, CAPTURE, EDIT, SAVING };
+    enum State { IDLE, CAPTURE, EDIT, SAVE_ASKED, SAVING };
 
     struct Item {
         bool isText;
@@ -46,7 +46,7 @@ namespace screenshot {
         if (state == IDLE) { state = CAPTURE; }
     }
 
-    bool active() { return state == EDIT || state == SAVING; }
+    bool active() { return state == EDIT || state == SAVE_ASKED || state == SAVING; }
 
     // ------------------------------------------------------------------------------------------ PNG without any library
     static uint32_t crc(const uint8_t* d, size_t n, uint32_t c) {
@@ -215,6 +215,10 @@ namespace screenshot {
     }
 
     void draw() {
+        // "Save" was tapped in the frame before: this one is drawn without the buttons and is the one that gets saved. (The frame of the
+        // tap already has the buttons on it.)
+        if (state == SAVE_ASKED) { state = SAVING; }
+
         const float ui = style::uiScale;
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -288,7 +292,7 @@ namespace screenshot {
         }
         if (button("+##shot_thick", bh, y1)) { size = std::min<int>(20, size + 1); }
         if (button("Undo##shot", 52.0f * ui, y1) && !items.empty()) { items.pop_back(); }
-        if (button("Save##shot", 52.0f * ui, y1)) { state = SAVING; }
+        if (button("Save##shot", 52.0f * ui, y1)) { state = SAVE_ASKED; }
         if (button("Close##shot", 52.0f * ui, y1)) { state = IDLE; }
 
         // row 2: text, and moving the bar out of the way
