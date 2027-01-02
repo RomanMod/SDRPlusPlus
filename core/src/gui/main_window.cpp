@@ -824,6 +824,8 @@ void MainWindow::draw() {
     ImGui::SetCursorPosX(ImGui::GetWindowSize().x - (2.0f * style::uiScale));
     ImGui::SetCursorPosY(10.0f * style::uiScale);
     ImGui::Dummy(ImVec2(1.0f, 32.0f * style::uiScale));
+    // The rows below start right under the buttons (the buttons end at about 41 units)
+    ImGui::SetCursorPosY(45.0f * style::uiScale);
 
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         showCredits = false;

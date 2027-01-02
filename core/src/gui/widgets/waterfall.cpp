@@ -309,7 +309,7 @@ namespace ImGui {
                                       text, style::uiScale);
             printGridLabel(freq, gridRange, buf, sizeof(buf));
             ImVec2 txtSz = ImGui::CalcTextSize(buf);
-            window->DrawList->AddText(ImVec2(roundf((float)xPos - (txtSz.x / 2.0f)), fftAreaMax.y + txtSz.y), text, buf);
+            window->DrawList->AddText(ImVec2(roundf((float)xPos - (txtSz.x / 2.0f)), fftAreaMax.y + txtSz.y + (6.0f * style::uiScale)), text, buf); // [FEATURE] below the red ruler
         }
 
         // Data
@@ -1545,7 +1545,7 @@ namespace ImGui {
         const float ui = style::uiScale;
         ImFont* font = ImGui::GetFont();
 
-        // [FEATURE] A faint red ruler at the bottom of the frequency scale: kHz from the center of the received band (the local
+        // [FEATURE] A faint red ruler at the top of the frequency scale, right under the graph: kHz from the center of the received band (the local
         // oscillator = 0), a mark every 50 kHz. It shows where in the band the view is, also when zoomed.
         if (viewBandwidth > 0.0 && wholeBandwidth > 0.0 && dataWidth > 1) {
             const double pxPerKHz = (double)dataWidth / (viewBandwidth / 1000.0);
@@ -1557,7 +1557,7 @@ namespace ImGui {
                 if (cand >= tickK && (double)cand * pxPerKHz >= 34.0 * ui) { break; }
             }
             const float fsR = ImGui::GetFontSize() * 0.55f;
-            const float yLine = wfMin.y - (3.0f * ui);
+            const float yLine = fftAreaMax.y + (2.0f * ui);
             auto xOf = [&](double k) { return fftAreaMin.x + (float)((((centerFreq + (k * 1000.0)) - lowerFreq) / viewBandwidth) * (double)dataWidth); };
             const float xl = std::max<float>(fftAreaMin.x, xOf(-halfK)), xr = std::min<float>(fftAreaMax.x, xOf(halfK));
             if (xr > xl) { dl->AddLine(ImVec2(xl, yLine), ImVec2(xr, yLine), IM_COL32(255, 60, 60, 80), 1.0f); }
@@ -1566,14 +1566,14 @@ namespace ImGui {
                 if (x < fftAreaMin.x || x > fftAreaMax.x) { return; }
                 const bool zero = (k == 0);
                 const bool named = zero || (k % labelK) == 0;
-                const float h = (zero ? 9.0f : (named ? 6.0f : 3.0f)) * ui;
-                dl->AddLine(ImVec2(x, yLine - h), ImVec2(x, yLine), IM_COL32(255, 70, 70, zero ? 220 : 110), zero ? (1.5f * ui) : 1.0f);
+                const float h = (zero ? 7.0f : (named ? 6.0f : 3.0f)) * ui;
+                dl->AddLine(ImVec2(x, yLine), ImVec2(x, yLine + h), IM_COL32(255, 70, 70, zero ? 220 : 110), zero ? (1.5f * ui) : 1.0f);
                 if (!named) { return; }
                 char t[16];
                 snprintf(t, sizeof(t), (k > 0) ? "+%d" : "%d", k);
                 const ImVec2 ts = font->CalcTextSizeA(fsR, 10000.0f, 0.0f, t);
                 const float tx = std::clamp<float>(x - (ts.x / 2.0f), fftAreaMin.x, fftAreaMax.x - ts.x);
-                dl->AddText(font, fsR, ImVec2(tx, yLine - h - fsR), IM_COL32(255, 110, 110, zero ? 235 : 160), t);
+                dl->AddText(font, fsR, ImVec2(tx, yLine + h), IM_COL32(255, 110, 110, zero ? 235 : 160), t);
             };
             mark(0);
             for (int k = tickK; k <= halfK; k += tickK) {
